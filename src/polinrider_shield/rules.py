@@ -262,6 +262,22 @@ RULES: dict[str, RuleMeta] = {
         description="Detects PolinRider payloads, off-screen padding, or obfuscated execution inside `.husky/`, `.githooks/`, or `.github/workflows/`.",
         remediation="Inspect the hook or workflow file before committing, pulling, or running CI.",
     ),
+    "EXT-001": RuleMeta(
+        id="EXT-001",
+        name="Malicious or tampered VS Code / editor extension",
+        category="extension",
+        severity=Severity.CRITICAL,
+        description="Detects PolinRider / BeaverTail signatures, C2 hosts, off-screen padded injections, or rogue sideloaded extensions inside VS Code, Cursor, Windsurf, VSCodium, or compatible editors.",
+        remediation="Close the editor, quarantine/remove the extension via `polinrider-shield clean --machine --apply`, audit all repos opened with that editor, and rotate credentials.",
+    ),
+    "EXT-002": RuleMeta(
+        id="EXT-002",
+        name="Malicious or sideloaded Chrome / Chromium browser extension",
+        category="extension",
+        severity=Severity.CRITICAL,
+        description="Detects PolinRider / BeaverTail payloads, C2 hosts, off-screen injections, or hidden unpacked/sideloaded extensions (`--load-extension` / Preferences path) in Chrome, Chromium, Brave, Edge, Vivaldi, Opera, or Arc.",
+        remediation="Close the browser, quarantine/remove the extension via `polinrider-shield clean --machine --apply`, inspect browser shortcuts for `--load-extension`, and rotate passwords/sessions/wallet keys.",
+    ),
 }
 
 
@@ -419,6 +435,12 @@ def _check_long_obfuscated_lines(path: str, data: bytes) -> Finding | None:
     return None
 
 
+def _fast_hidden_pad(data: bytes) -> re.Match[bytes] | None:
+    if b"        " not in data and b"\t" not in data:
+        return None
+    return HIDDEN_PAD_RE.search(data)
+
+
 def analyze_file(
     rel_path: str,
     data: bytes,
@@ -458,7 +480,7 @@ def analyze_file(
                 findings.append(
                     _make_finding(norm, "PR-003", "batch script contains PolinRider propagation marker", line=_line_of_offset(data, pos))
                 )
-        sig = iocs.payload_regex.search(data)
+        sig = iocs.match_payload(data)
         if sig:
             findings.append(_make_finding(norm, "PR-001", "contains PolinRider payload signature", line=_line_of_offset(data, sig.start())))
         return _filter_ignored(findings, norm, ignore)
@@ -477,7 +499,7 @@ def analyze_file(
                     line=_line_of_offset(data, offset),
                 )
             )
-        sig = iocs.payload_regex.search(data)
+        sig = iocs.match_payload(data)
         if sig:
             findings.append(_make_finding(norm, "PR-001", "contains PolinRider payload signature", line=_line_of_offset(data, sig.start())))
         return _filter_ignored(findings, norm, ignore)
@@ -498,13 +520,13 @@ def analyze_file(
                     line=_line_of_offset(data, node_opt.start()),
                 )
             )
-        sig = iocs.payload_regex.search(data)
+        sig = iocs.match_payload(data)
         if sig:
             findings.append(_make_finding(norm, "PR-001", "contains PolinRider payload signature", line=_line_of_offset(data, sig.start())))
         return _filter_ignored(findings, norm, ignore)
 
     if DEVCONTAINER_RE.search(norm) or CURSOR_FILE_RE.search(norm):
-        sig = iocs.payload_regex.search(data)
+        sig = iocs.match_payload(data)
         if sig:
             findings.append(_make_finding(norm, "PR-001", "contains PolinRider payload signature", line=_line_of_offset(data, sig.start())))
         sh_match = SHELL_OBFUSCATED_EXEC_RE.search(data)
@@ -534,7 +556,7 @@ def analyze_file(
             )
         if name == "package.json":
             findings.extend(_check_package_json_scripts(norm, data, iocs))
-            sig = iocs.payload_regex.search(data)
+            sig = iocs.match_payload(data)
             if sig:
                 findings.append(_make_finding(norm, "PR-001", "contains PolinRider payload signature", line=_line_of_offset(data, sig.start())))
         return _filter_ignored(findings, norm, ignore)
@@ -550,7 +572,7 @@ def analyze_file(
                     line=_line_of_offset(data, rc_match.start()),
                 )
             )
-        sig = iocs.payload_regex.search(data)
+        sig = iocs.match_payload(data)
         if sig:
             findings.append(_make_finding(norm, "PR-001", "contains PolinRider payload signature", line=_line_of_offset(data, sig.start())))
         return _filter_ignored(findings, norm, ignore)
@@ -560,7 +582,7 @@ def analyze_file(
         if name.endswith(ext):
             if not _font_has_valid_magic(ext, data):
                 code_hit = CODE_WORDS_RE.search(data)
-                sig_hit = iocs.payload_regex.search(data)
+                sig_hit = iocs.match_payload(data)
                 if sig_hit:
                     findings.append(
                         _make_finding(
@@ -583,10 +605,10 @@ def analyze_file(
 
     # 5. Repo hooks & GitHub Actions workflows
     if REPO_HOOK_RE.search(norm) or GITHUB_WORKFLOW_RE.search(norm):
-        sig = iocs.payload_regex.search(data)
+        sig = iocs.match_payload(data)
         if sig:
             findings.append(_make_finding(norm, "PR-001", "contains PolinRider payload signature", line=_line_of_offset(data, sig.start())))
-        pad = HIDDEN_PAD_RE.search(data)
+        pad = _fast_hidden_pad(data)
         if pad:
             findings.append(
                 _make_finding(norm, "GIT-001", "has obfuscated code hidden off-screen inside hook/workflow", line=_line_of_offset(data, pad.start()))
@@ -599,7 +621,7 @@ def analyze_file(
         return _filter_ignored(findings, norm, ignore)
 
     # 6. Signature check across all source/script/decoy files
-    sig = iocs.payload_regex.search(data)
+    sig = iocs.match_payload(data)
     if sig:
         findings.append(
             _make_finding(norm, "PR-001", "contains PolinRider payload signature", line=_line_of_offset(data, sig.start()))
@@ -607,7 +629,7 @@ def analyze_file(
 
     # Decoy extensionless files (`init`, `ini`, `ing`)
     if name in DECOY_NAMES:
-        pad = HIDDEN_PAD_RE.search(data)
+        pad = _fast_hidden_pad(data)
         if pad:
             findings.append(
                 _make_finding(norm, "AST-001", "decoy loader file contains hidden off-screen code", line=_line_of_offset(data, pad.start()))
@@ -624,7 +646,7 @@ def analyze_file(
     is_js_ts = name.endswith(JS_TS_EXTS)
     is_exec_config = bool(EXECUTED_CONFIG_RE.search(norm))
     if is_js_ts or is_exec_config:
-        pad = HIDDEN_PAD_RE.search(data)
+        pad = _fast_hidden_pad(data)
         if pad:
             findings.append(
                 _make_finding(norm, "PR-004", "has obfuscated code hidden far off-screen to the right", line=_line_of_offset(data, pad.start()))
@@ -642,7 +664,7 @@ def analyze_file(
                 )
 
         if not MINIFIED_RE.search(norm):
-            ev_dec = EVAL_DECODE_RE.search(data)
+            ev_dec = EVAL_DECODE_RE.search(data) if (b"eval" in data or b"Function" in data) else None
             if ev_dec:
                 findings.append(
                     _make_finding(
@@ -653,7 +675,7 @@ def analyze_file(
                     )
                 )
 
-            glob_hit = GLOBAL_LOADER_RE.search(data)
+            glob_hit = GLOBAL_LOADER_RE.search(data) if b"global" in data else None
             if glob_hit:
                 findings.append(
                     _make_finding(
@@ -689,7 +711,7 @@ def analyze_file(
                 findings.append(long_finding)
 
     elif name.endswith((".sh", ".bash", ".zsh", ".ps1", ".cmd")):
-        pad = HIDDEN_PAD_RE.search(data)
+        pad = _fast_hidden_pad(data)
         if pad:
             findings.append(
                 _make_finding(norm, "PR-004", "script has obfuscated code hidden far off-screen", line=_line_of_offset(data, pad.start()))

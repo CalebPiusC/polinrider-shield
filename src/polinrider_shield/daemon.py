@@ -21,6 +21,7 @@ from .config import (
     shield_cli_command,
     shield_home,
 )
+from .extensions import scan_all_extensions
 from .host import fast_host_checks
 from .iocs import IOCBundle
 from .models import HostIndicator
@@ -126,9 +127,13 @@ def send_notification(title: str, message: str, *, enabled: bool = True) -> bool
 
 
 def run_watchdog(iocs: IOCBundle, config: ShieldConfig | None = None) -> tuple[list[HostIndicator], int]:
-    """Execute one fast watchdog cycle; log and notify if indicators are found."""
+    """Execute one watchdog cycle (host artifacts + VS Code/Chrome extensions); log & notify if hits found."""
     cfg = config or ShieldConfig.load()
     indicators, npm_checked = fast_host_checks(iocs)
+    if cfg.watchdog_scan_extensions:
+        ext_hits, _ = scan_all_extensions(iocs, max_file_bytes=cfg.max_file_bytes)
+        indicators.extend(ext_hits)
+        indicators.sort(key=lambda x: (-x.severity.rank, x.category, x.target))
     if not indicators:
         return [], npm_checked
 
@@ -137,7 +142,7 @@ def run_watchdog(iocs: IOCBundle, config: ShieldConfig | None = None) -> tuple[l
     summary = "; ".join(f"{i.target}: {i.reason}" for i in indicators[:3])
     send_notification(
         "PolinRider Malware Indicator Detected!",
-        f"{summary}\n\nDisconnect network and run: polinrider-shield machine",
+        f"{summary}\n\nDisconnect network and run: polinrider-shield clean --machine",
         enabled=cfg.desktop_notifications,
     )
     return indicators, npm_checked

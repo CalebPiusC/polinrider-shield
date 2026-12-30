@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Iterable, Sequence
 
-from .config import DEFAULT_MAX_FILE_BYTES, IgnoreRules, home_dir, load_ignore_rules, run_cmd, safe_tempdir, shield_home
+from .config import DEFAULT_MAX_FILE_BYTES, IgnoreRules, home_dir, load_ignore_rules, os_name, run_cmd, safe_tempdir, shield_home
 from .iocs import IOCBundle
 from .models import Finding, ScanReport, Severity
 from .rules import RULES, analyze_file, worth_reading
@@ -46,8 +46,74 @@ ALLOWED_DOT_DIRS = frozenset({
     ".cursor",
 })
 
+# OS virtual / system directories that must never be walked during a full-PC scan.
+FULL_PC_SKIP_TOPLEVEL_UNIX = frozenset({
+    "proc",
+    "sys",
+    "dev",
+    "run",
+    "snap",
+    "boot",
+    "lost+found",
+    "mnt",
+    "media",
+    "lib",
+    "lib64",
+    "lib32",
+    "sbin",
+    "bin",
+    "System",
+    "Volumes",
+    "cores",
+})
+FULL_PC_SKIP_SUBPATHS_UNIX = (
+    "/usr/share",
+    "/usr/include",
+    "/usr/lib",
+    "/usr/libexec",
+    "/var/lib/docker",
+    "/var/lib/containerd",
+    "/var/lib/waydroid",
+    "/var/lib/flatpak",
+    "/var/cache",
+    "/var/log",
+    "/private/var/vm",
+)
+FULL_PC_SKIP_WINDOWS = frozenset({
+    "windows",
+    "$recycle.bin",
+    "system volume information",
+    "perflogs",
+    "recovery",
+    "msocache",
+    "programdata",
+})
+
 GITHUB_SLUG_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
 ZERO_OID = "0" * 40
+
+
+def full_pc_roots() -> list[Path]:
+    """Return safe, non-virtual filesystem roots for an entire-PC scan on Linux, macOS, or Windows."""
+    plat = os_name()
+    if plat == "windows":
+        roots: list[Path] = []
+        for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+            drive = Path(f"{letter}:\\")
+            if drive.exists():
+                roots.append(drive)
+        return roots or [home_dir()]
+    if plat == "macos":
+        candidates = [Path("/Users"), Path("/Applications"), Path("/opt"), Path("/tmp"), Path("/var/tmp")]
+        found = [p for p in candidates if p.is_dir()]
+        return found or [home_dir()]
+    # Linux
+    candidates = [Path("/home"), Path("/opt"), Path("/srv"), Path("/var/www"), Path("/tmp"), Path("/var/tmp"), Path("/root")]
+    found = [p for p in candidates if p.is_dir() and os.access(p, os.R_OK)]
+    h = home_dir()
+    if h.is_dir() and not any(h == p or p in h.parents for p in found):
+        found.insert(0, h)
+    return found or [h]
 
 
 def _is_inside_shield_home(path: Path) -> bool:
@@ -70,6 +136,7 @@ def scan_folder(
     ignore: IgnoreRules | None = None,
     use_project_ignore: bool = True,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+    absolute_paths: bool = False,
 ) -> ScanReport:
     """Recursively scan a local directory (read-only, never executes project code)."""
     root_path = Path(root).expanduser().resolve()
@@ -81,6 +148,7 @@ def scan_folder(
         effective_ignore = load_ignore_rules(root_path if use_project_ignore else None)
 
     home_resolved = home_dir().resolve()
+    is_windows = os_name() == "windows"
     findings: list[Finding] = []
     files_scanned = 0
     skipped_files = 0
@@ -89,6 +157,11 @@ def scan_folder(
     for dirpath, dirnames, filenames in os.walk(root_path):
         current = Path(dirpath)
         if _is_inside_shield_home(current):
+            dirnames[:] = []
+            continue
+
+        cur_posix = current.as_posix()
+        if not is_windows and any(cur_posix == sp or cur_posix.startswith(sp + "/") for sp in FULL_PC_SKIP_SUBPATHS_UNIX):
             dirnames[:] = []
             continue
 
@@ -102,7 +175,7 @@ def scan_folder(
                     if not effective_ignore.is_ignored(rel, "NPM-001"):
                         findings.append(
                             Finding(
-                                path=rel,
+                                path=str(candidate) if absolute_paths else rel,
                                 rule_id="NPM-001",
                                 rule_name=npm_meta.name,
                                 severity=Severity.CRITICAL,
@@ -112,6 +185,7 @@ def scan_folder(
                         )
 
         inside_vscode = current.name == ".vscode"
+        at_fs_root = current == current.parent
         dirnames[:] = [
             d
             for d in dirnames
@@ -119,6 +193,8 @@ def scan_folder(
             and (d in ALLOWED_DOT_DIRS or not d.startswith("."))
             and not (inside_vscode and d == "extensions")
             and not (current == home_resolved and d in ("Library", "AppData", "go"))
+            and not (at_fs_root and not is_windows and d in FULL_PC_SKIP_TOPLEVEL_UNIX)
+            and not (at_fs_root and is_windows and d.lower() in FULL_PC_SKIP_WINDOWS)
         ]
 
         for filename in filenames:
@@ -140,7 +216,22 @@ def scan_folder(
                 skipped_files += 1
                 continue
             files_scanned += 1
-            findings.extend(analyze_file(rel, data, iocs, effective_ignore))
+            file_hits = analyze_file(rel, data, iocs, effective_ignore)
+            if absolute_paths and file_hits:
+                for h in file_hits:
+                    findings.append(
+                        Finding(
+                            path=str(full_path),
+                            rule_id=h.rule_id,
+                            rule_name=h.rule_name,
+                            severity=h.severity,
+                            reason=h.reason,
+                            remediation=h.remediation,
+                            line=h.line,
+                        )
+                    )
+            else:
+                findings.extend(file_hits)
 
     findings.sort(key=lambda f: (-f.severity.rank, f.path, f.line or 0, f.rule_id))
     return ScanReport(
@@ -148,6 +239,58 @@ def scan_folder(
         findings=findings,
         files_scanned=files_scanned,
         skipped_files=skipped_files,
+    )
+
+
+def scan_full_pc(
+    iocs: IOCBundle,
+    *,
+    roots: Sequence[Path] | None = None,
+    use_project_ignore: bool = True,
+    max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+) -> ScanReport:
+    """Scan all non-virtual filesystem roots/drives on the machine (read-only)."""
+    scan_roots = list(roots) if roots is not None else full_pc_roots()
+    combined_findings: list[Finding] = []
+    total_files = 0
+    total_skipped = 0
+    seen_real: set[str] = set()
+
+    for r in scan_roots:
+        try:
+            key = str(r.resolve())
+        except OSError:
+            key = str(r)
+        if key in seen_real or not r.is_dir():
+            continue
+        seen_real.add(key)
+        rep = scan_folder(
+            r,
+            iocs,
+            use_project_ignore=use_project_ignore,
+            max_file_bytes=max_file_bytes,
+            absolute_paths=True,
+        )
+        combined_findings.extend(rep.findings)
+        total_files += rep.files_scanned
+        total_skipped += rep.skipped_files
+
+    # Deduplicate findings across overlapping roots
+    dedup: list[Finding] = []
+    seen_keys: set[tuple[str, str, int | None]] = set()
+    for f in combined_findings:
+        k = (f.path, f.rule_id, f.line)
+        if k not in seen_keys:
+            seen_keys.add(k)
+            dedup.append(f)
+
+    dedup.sort(key=lambda f: (-f.severity.rank, f.path, f.line or 0, f.rule_id))
+    return ScanReport(
+        target="full-pc (" + ", ".join(str(r) for r in scan_roots) + ")",
+        findings=dedup,
+        files_scanned=total_files,
+        skipped_files=total_skipped,
+        metadata={"mode": "full-pc", "roots": [str(r) for r in scan_roots]},
     )
 
 

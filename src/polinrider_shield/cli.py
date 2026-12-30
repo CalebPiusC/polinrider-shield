@@ -29,6 +29,7 @@ from .daemon import (
     uninstall_watchdog_daemon,
     watchdog_daemon_status,
 )
+from .extensions import scan_all_extensions
 from .github_lock import list_push_repos, manage_locks
 from .hooks import (
     current_local_hooks_path,
@@ -39,8 +40,16 @@ from .hooks import (
 )
 from .host import fast_host_checks
 from .iocs import IOCBundle
-from .models import ScanReport, Severity
+from .models import Finding, HostIndicator, ScanReport, Severity
+from .remediate import (
+    apply_remediation,
+    list_quarantine_runs,
+    plan_remediation,
+    purge_quarantine_run,
+    restore_quarantine_run,
+)
 from .reporting import (
+    render_extensions_text,
     render_machine_json,
     render_machine_text,
     render_reports_json,
@@ -49,7 +58,7 @@ from .reporting import (
     render_rules_text,
 )
 from .rules import all_rules
-from .scanner import GITHUB_SLUG_RE, scan_folder, scan_github_repo, scan_history
+from .scanner import GITHUB_SLUG_RE, full_pc_roots, scan_folder, scan_full_pc, scan_github_repo, scan_history
 from .wrappers import (
     handle_pre_checkout,
     handle_pre_clone,
@@ -156,29 +165,216 @@ def cmd_history(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_extensions(args: argparse.Namespace) -> int:
+    cfg = ShieldConfig.load()
+    iocs = _load_iocs(cfg, args.iocs or ())
+    min_sev = Severity.parse(args.min_severity)
+    hits, counts = scan_all_extensions(iocs, max_file_bytes=cfg.max_file_bytes)
+    hits = [h for h in hits if h.severity >= min_sev]
+
+    if args.format == "json":
+        payload = {
+            "tool": "polinrider-shield",
+            "version": __version__,
+            "clean": not hits,
+            "counts": counts,
+            "indicators": [h.to_dict() for h in hits],
+        }
+        _write_output(json.dumps(payload, indent=2), args.output)
+    else:
+        _write_output(render_extensions_text(hits, counts), args.output)
+    return 1 if hits else 0
+
+
 def cmd_machine(args: argparse.Namespace) -> int:
     cfg = ShieldConfig.load()
     iocs = _load_iocs(cfg, args.iocs or ())
     min_sev = Severity.parse(args.min_severity)
-    scan_root = Path(args.root).expanduser() if args.root else home_dir()
 
     if args.format == "text":
-        print(f"Scanning host indicators and projects under {scan_root} (read-only, npm not executed)...")
+        if args.full:
+            roots_preview = ", ".join(str(r) for r in full_pc_roots())
+            print(f"Running full-PC scan across {roots_preview} + host artifacts + VS Code/Chrome extensions (read-only)...")
+        else:
+            scan_root = Path(args.root).expanduser() if args.root else home_dir()
+            print(f"Scanning host indicators, VS Code/Chrome extensions, and projects under {scan_root} (read-only)...")
 
     indicators, npm_checked = fast_host_checks(iocs)
-    indicators = [i for i in indicators if i.severity >= min_sev]
-    project_report = scan_folder(
-        scan_root,
-        iocs,
-        use_project_ignore=not args.no_ignore,
-        max_file_bytes=cfg.max_file_bytes,
-    ).filter_severity(min_sev)
+    ext_counts: dict[str, int] | None = None
+    if not args.no_extensions:
+        ext_hits, ext_counts = scan_all_extensions(iocs, max_file_bytes=cfg.max_file_bytes)
+        indicators.extend(ext_hits)
+    indicators = sorted(
+        [i for i in indicators if i.severity >= min_sev],
+        key=lambda x: (-x.severity.rank, x.category, x.target),
+    )
+
+    if args.full:
+        project_report = scan_full_pc(
+            iocs,
+            use_project_ignore=not args.no_ignore,
+            max_file_bytes=cfg.max_file_bytes,
+        ).filter_severity(min_sev)
+    else:
+        scan_root = Path(args.root).expanduser() if args.root else home_dir()
+        project_report = scan_folder(
+            scan_root,
+            iocs,
+            use_project_ignore=not args.no_ignore,
+            max_file_bytes=cfg.max_file_bytes,
+            absolute_paths=True,
+        ).filter_severity(min_sev)
 
     if args.format == "json":
-        print(render_machine_json(indicators, project_report, npm_checked))
+        rendered = render_machine_json(indicators, project_report, npm_checked, ext_counts=ext_counts)
+    elif args.format == "sarif":
+        rendered = render_reports_sarif([project_report])
     else:
-        print(render_machine_text(indicators, project_report, npm_checked))
+        rendered = render_machine_text(indicators, project_report, npm_checked, ext_counts=ext_counts)
+    _write_output(rendered, args.output)
     return 1 if (indicators or project_report.infected) else 0
+
+
+def cmd_clean(args: argparse.Namespace) -> int:
+    cfg = ShieldConfig.load()
+    iocs = _load_iocs(cfg, args.iocs or ())
+
+    all_findings: list[Finding] = []
+    all_indicators: list[HostIndicator] = []
+    base_dir: Path | None = None
+
+    if args.machine or args.full:
+        if args.format == "text":
+            scope = "entire PC" if args.full else f"host + extensions + {args.root or home_dir()}"
+            print(f"Scanning {scope} to build remediation plan...")
+        host_hits, _ = fast_host_checks(iocs)
+        all_indicators.extend(host_hits)
+        if not args.no_extensions:
+            ext_hits, _ = scan_all_extensions(iocs, max_file_bytes=cfg.max_file_bytes)
+            all_indicators.extend(ext_hits)
+        if args.full:
+            rep = scan_full_pc(iocs, use_project_ignore=not args.no_ignore, max_file_bytes=cfg.max_file_bytes)
+            all_findings.extend(rep.findings)
+        else:
+            root = Path(args.root).expanduser() if args.root else home_dir()
+            rep = scan_folder(
+                root,
+                iocs,
+                use_project_ignore=not args.no_ignore,
+                max_file_bytes=cfg.max_file_bytes,
+                absolute_paths=True,
+            )
+            all_findings.extend(rep.findings)
+    else:
+        targets = args.target or ["."]
+        for t in targets:
+            p = Path(t).expanduser().resolve()
+            if not p.is_dir():
+                raise RuntimeError(f"clean target is not a local directory: {t}")
+            rep = scan_folder(
+                p,
+                iocs,
+                use_project_ignore=not args.no_ignore,
+                max_file_bytes=cfg.max_file_bytes,
+                absolute_paths=True,
+            )
+            all_findings.extend(rep.findings)
+
+    actions = plan_remediation(
+        all_findings,
+        all_indicators,
+        base_dir=base_dir,
+        quarantine_uncleanable=args.quarantine_uncleanable,
+    )
+
+    if not actions:
+        if args.format == "json":
+            print(json.dumps({"clean": True, "mode": "apply" if args.apply else "dry-run", "actions": []}, indent=2))
+        else:
+            print("Clean — nothing to remove or repair.")
+        return 0
+
+    if not args.apply:
+        if args.format == "json":
+            print(json.dumps({"clean": False, "mode": "dry-run", "actions": [a.to_dict() for a in actions]}, indent=2))
+        else:
+            print(f"\nREMEDIATION PLAN (DRY RUN — {len(actions)} action(s), nothing modified yet):")
+            for a in actions:
+                print(f"  [{a.kind:17s}] [{a.severity.value.upper():8s}] {a.target}")
+                print(f"      reason: {a.reason}")
+                if a.note:
+                    print(f"      note:   {a.note}")
+            print("\nRe-run with `--apply` to quarantine backups and execute this plan.")
+            print("All modified or removed files are saved read-only under ~/.shield/quarantine/ and can be restored.")
+        return 1
+
+    outcome = apply_remediation(
+        actions,
+        iocs,
+        kill_processes=args.kill_processes,
+        quarantine_uncleanable=args.quarantine_uncleanable,
+    )
+
+    if args.format == "json":
+        print(json.dumps({"mode": "apply", **outcome.to_dict()}, indent=2))
+    else:
+        print(f"\nREMEDIATION COMPLETE:")
+        if outcome.run_id:
+            print(f"  Quarantine ID:  {outcome.run_id}")
+            print(f"  Quarantine dir: {outcome.quarantine_dir}")
+        for item in outcome.applied:
+            print(f"  [CLEANED] {item['target']} -> {item['status']}")
+        for item in outcome.skipped:
+            print(f"  [SKIPPED] {item['target']} -> {item['status']}")
+        for item in outcome.failed:
+            print(f"  [FAILED ] {item['target']} -> {item['error']}")
+        print(
+            f"\nSummary: {len(outcome.applied)} cleaned/quarantined, "
+            f"{len(outcome.skipped)} skipped/manual, {len(outcome.failed)} failed."
+        )
+        if outcome.run_id:
+            print(f"Rollback if needed: polinrider-shield quarantine restore {outcome.run_id}")
+        print(
+            "\nPost-cleanup checklist:\n"
+            "  1. Restart VS Code / Cursor / Chrome if any extension was quarantined.\n"
+            "  2. Reinstall affected project dependencies with: npm ci --ignore-scripts\n"
+            "  3. Rotate secrets/tokens/SSH keys/wallets that ran on this machine.\n"
+            "  4. Run `polinrider-shield machine` again to verify the machine is clean."
+        )
+    return 1 if outcome.failed else 0
+
+
+def cmd_quarantine(args: argparse.Namespace) -> int:
+    if args.qcmd == "list":
+        runs = list_quarantine_runs()
+        if args.format == "json":
+            print(json.dumps(runs, indent=2))
+            return 0
+        if not runs:
+            print("Quarantine is empty.")
+            return 0
+        print(f"Quarantine runs ({len(runs)}):")
+        for r in runs:
+            entries = r.get("entries", [])
+            print(f"  {r.get('run_id')}  ({r.get('created_at', '?')})  {len(entries)} item(s)")
+            for e in entries[:5]:
+                print(f"     - [{e.get('action')}] {e.get('original_path')}")
+            if len(entries) > 5:
+                print(f"     - ... and {len(entries) - 5} more")
+        return 0
+
+    if args.qcmd == "restore":
+        ok, msgs = restore_quarantine_run(args.run_id)
+        for m in msgs:
+            print(m)
+        return 0 if ok else 1
+
+    if args.qcmd == "purge":
+        ok, msg = purge_quarantine_run(args.run_id)
+        print(msg)
+        return 0 if ok else 1
+
+    return 1
 
 
 def cmd_watchdog(args: argparse.Namespace) -> int:
@@ -506,7 +702,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = ap.add_subparsers(
         dest="cmd",
         required=True,
-        metavar="scan | history | machine | watchdog | guard | wrappers | install | uninstall | status | doctor | lock | rules",
+        metavar="scan | history | extensions | machine | clean | quarantine | watchdog | guard | wrappers | install | uninstall | status | doctor | lock | rules",
     )
 
     # scan
@@ -533,14 +729,53 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-file-bytes", type=int, default=None)
     p.set_defaults(go=cmd_history)
 
-    # machine
-    p = sub.add_parser("machine", help="Full read-only host compromise + project scan")
-    p.add_argument("--root", help="Root directory for project scan (default: home directory)")
+    # extensions
+    p = sub.add_parser("extensions", help="Scan installed & sideloaded VS Code/editor and Chrome/Chromium browser extensions")
     p.add_argument("--format", choices=("text", "json"), default="text")
+    p.add_argument("-o", "--output", help="Write report output to a file")
+    p.add_argument("--min-severity", choices=("low", "medium", "high", "critical"), default="low")
+    p.add_argument("--iocs", action="append", help="Additional custom IOC JSON file (repeatable)")
+    p.set_defaults(go=cmd_extensions)
+
+    # machine
+    p = sub.add_parser("machine", help="Full read-only host, VS Code/Chrome extension, and project/PC scan")
+    p.add_argument("--full", action="store_true", help="Scan entire PC (all readable local drives/roots, skipping virtual OS dirs)")
+    p.add_argument("--root", help="Root directory for project scan (default: home directory)")
+    p.add_argument("--no-extensions", action="store_true", help="Skip VS Code and Chrome/Chromium extension scanning")
+    p.add_argument("--format", choices=("text", "json", "sarif"), default="text")
+    p.add_argument("-o", "--output", help="Write report output to a file")
     p.add_argument("--min-severity", choices=("low", "medium", "high", "critical"), default="low")
     p.add_argument("--iocs", action="append", help="Additional custom IOC JSON file (repeatable)")
     p.add_argument("--no-ignore", action="store_true")
     p.set_defaults(go=cmd_machine)
+
+    # clean
+    p = sub.add_parser("clean", help="Safely quarantine & surgically remove detected malware (dry-run by default)")
+    p.add_argument("target", nargs="*", help="Local directory/directories to clean (default: . unless --machine/--full)")
+    p.add_argument("--machine", action="store_true", help="Clean host artifacts, rogue VS Code/Chrome extensions, and projects under $HOME")
+    p.add_argument("--full", action="store_true", help="Full-PC scan & clean across all readable local drives/roots")
+    p.add_argument("--root", help="Custom project root when using --machine")
+    p.add_argument("--no-extensions", action="store_true", help="Skip VS Code and Chrome/Chromium extensions")
+    p.add_argument("--apply", action="store_true", help="Execute remediation (without --apply, only prints dry-run plan)")
+    p.add_argument("--kill-processes", action="store_true", help="Also terminate confirmed running PolinRider PIDs")
+    p.add_argument("--quarantine-uncleanable", action="store_true", help="Move files to quarantine if surgical payload stripping is unsafe")
+    p.add_argument("--format", choices=("text", "json"), default="text")
+    p.add_argument("--iocs", action="append", help="Additional custom IOC JSON file (repeatable)")
+    p.add_argument("--no-ignore", action="store_true")
+    p.set_defaults(go=cmd_clean)
+
+    # quarantine
+    p = sub.add_parser("quarantine", help="List, restore, or permanently delete quarantined malware backups")
+    qsub = p.add_subparsers(dest="qcmd", required=True, metavar="list | restore | purge")
+    ql = qsub.add_parser("list", help="List saved quarantine runs")
+    ql.add_argument("--format", choices=("text", "json"), default="text")
+    ql.set_defaults(go=cmd_quarantine)
+    qr = qsub.add_parser("restore", help="Restore files from a quarantine run ID")
+    qr.add_argument("run_id", help="Quarantine run ID from `quarantine list`")
+    qr.set_defaults(go=cmd_quarantine)
+    qp = qsub.add_parser("purge", help="Permanently delete a quarantine run ID")
+    qp.add_argument("run_id", help="Quarantine run ID from `quarantine list`")
+    qp.set_defaults(go=cmd_quarantine)
 
     # watchdog
     p = sub.add_parser("watchdog", help="Run fast host check or manage systemd/launchd background timer")

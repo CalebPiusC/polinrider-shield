@@ -251,6 +251,7 @@ def run_cmd(
 class ShieldConfig:
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES
     watchdog_interval_minutes: int = DEFAULT_WATCHDOG_MINUTES
+    watchdog_scan_extensions: bool = True
     desktop_notifications: bool = True
     intercept_commands: tuple[str, ...] = ("clone", "pull", "merge", "checkout", "switch")
     extra_ioc_files: tuple[str, ...] = ()
@@ -275,6 +276,7 @@ class ShieldConfig:
         return cls(
             max_file_bytes=int(raw.get("max_file_bytes", DEFAULT_MAX_FILE_BYTES)),
             watchdog_interval_minutes=max(1, int(raw.get("watchdog_interval_minutes", DEFAULT_WATCHDOG_MINUTES))),
+            watchdog_scan_extensions=bool(raw.get("watchdog_scan_extensions", True)),
             desktop_notifications=bool(raw.get("desktop_notifications", True)),
             intercept_commands=tuple(str(c) for c in intercept),
             extra_ioc_files=tuple(str(p) for p in extra_iocs),
@@ -286,6 +288,7 @@ class ShieldConfig:
         payload = {
             "max_file_bytes": self.max_file_bytes,
             "watchdog_interval_minutes": self.watchdog_interval_minutes,
+            "watchdog_scan_extensions": self.watchdog_scan_extensions,
             "desktop_notifications": self.desktop_notifications,
             "intercept_commands": list(self.intercept_commands),
             "extra_ioc_files": list(self.extra_ioc_files),

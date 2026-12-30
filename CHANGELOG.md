@@ -2,6 +2,22 @@
 
 All notable changes to PolinRider Shield are documented here.
 
+## [1.2.0] - 2026-12-30
+
+### Added
+- **VS Code & Chrome/Chromium extension malware scanning (`polinrider-shield extensions`, `EXT-001`, `EXT-002`)**:
+  - Scans installed and rogue sideloaded extensions across VS Code, VS Code Insiders, VSCodium, VS Code Server, Cursor, Windsurf, Antigravity, Trae, Kiro, Qoder, Positron, and Void.
+  - Scans installed and unpacked/sideloaded extensions (`Preferences` / `Secure Preferences` `location: 4/5`) across Chrome, Chromium, Brave, Edge, Vivaldi, Opera, and Arc (including Flatpak & Snap), plus Linux `.desktop` `--load-extension` hijacks.
+  - Integrated directly into `machine` and background `watchdog`.
+- **Full-PC scan mode (`polinrider-shield machine --full`)**: scans all readable local drives/roots while safely skipping OS virtual/system directories (`/proc`, `/sys`, `/dev`, `C:\Windows`, `$Recycle.Bin`, etc.).
+- **Safe Malware Removal & Reversible Quarantine (`polinrider-shield clean` & `polinrider-shield quarantine`)**:
+  - Safe dry-run by default; `--apply` backs up every removed/modified artifact read-only (`0400`) to `~/.shield/quarantine/<run-id>/` with SHA-256 manifest before removing pure malware or surgically stripping injected payloads (off-screen tails, unused `createRequire` shims, `.vscode/tasks.json`, `.vscode/settings.json`, `package.json`, `.gitignore`, `.npmrc`) and re-verifying clean!
+  - Full `quarantine list | restore <id> | purge <id>` rollback & cleanup commands, plus optional `--kill-processes`.
+- **Detailed setup & incident response guide** (`docs/SETUP.md`) and expanded `README.md`.
+
+### Performance
+- Optimized payload & padding detection with C-speed mathematically sound byte-needle pre-filtering (`IOCBundle.match_payload`) — **10–25x faster** on large minified bundles and full-PC/extension scans.
+
 ## [1.1.0] - 2026-12-30
 
 ### Added

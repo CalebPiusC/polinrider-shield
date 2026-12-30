@@ -293,7 +293,7 @@ def fast_host_checks(
             continue
         is_corepack_bundle = "corepack" in str(cli_path).lower() and "dist" in str(cli_path).lower()
         marker_hit = any(m in data for m in iocs.host_cli_markers)
-        sig_hit = bool(analyze_file(cli_path.name, data, iocs)) if not is_corepack_bundle else bool(iocs.payload_regex.search(data))
+        sig_hit = bool(analyze_file(cli_path.name, data, iocs)) if not is_corepack_bundle else bool(iocs.match_payload(data))
         long_unminified_line = (not is_corepack_bundle) and any(len(ln) > 1000 for ln in data.splitlines())
         if marker_hit or sig_hit or long_unminified_line:
             indicators.append(
@@ -323,7 +323,7 @@ def fast_host_checks(
     if user_npmrc.is_file():
         try:
             rc_data = user_npmrc.read_bytes()
-            if NPMRC_SUSPICIOUS_RE.search(rc_data) or iocs.payload_regex.search(rc_data):
+            if NPMRC_SUSPICIOUS_RE.search(rc_data) or iocs.match_payload(rc_data):
                 indicators.append(
                     HostIndicator(
                         category="persistence",
@@ -344,7 +344,7 @@ def fast_host_checks(
             rc_data = rc_file.read_bytes()
         except OSError:
             continue
-        if iocs.payload_regex.search(rc_data) or any(m in rc_data for m in iocs.host_cli_markers):
+        if iocs.match_payload(rc_data) or any(m in rc_data for m in iocs.host_cli_markers):
             indicators.append(
                 HostIndicator(
                     category="persistence",

@@ -189,23 +189,35 @@ def render_machine_text(
     project_report: ScanReport,
     npm_checked: int,
     *,
+    ext_counts: dict[str, int] | None = None,
     color: bool | None = None,
 ) -> str:
     use_clr = _use_color() if color is None else color
+    ext_part = ""
+    if ext_counts is not None:
+        ext_part = (
+            f", {ext_counts.get('editor_extensions', 0)} VS Code/editor extension(s), "
+            f"{ext_counts.get('browser_extensions', 0)} Chrome/browser extension(s)"
+        )
     lines = [
         f"Checked: Stage-3 drop folders, temp markers, {npm_checked} package-manager CLI file(s), "
-        f"persistence scripts, live processes & C2 sockets, and {project_report.files_scanned} project file(s)."
+        f"persistence scripts, live processes & C2 sockets{ext_part}, "
+        f"and {project_report.files_scanned} project/PC file(s)."
     ]
     if indicators:
-        lines.append("\nHOST COMPROMISE INDICATORS DETECTED:")
+        lines.append(f"\nHOST & EXTENSION COMPROMISE INDICATORS DETECTED ({len(indicators)}):")
         for ind in indicators:
             lines.append(f"  {_badge(ind.severity, use_clr)} [{ind.category}] {ind.target}: {ind.reason}")
             if ind.remediation:
                 lines.append(f"     -> {ind.remediation}")
     if project_report.infected:
-        lines.append(f"\nINFECTED PROJECT FILES ({len(project_report.findings)}):")
-        lines.extend(format_findings_text(project_report.findings, indent="  ", limit=50, color=use_clr))
-    if not indicators and not project_report.infected:
+        lines.append(f"\nINFECTED FILES ({len(project_report.findings)}):")
+        lines.extend(format_findings_text(project_report.findings, indent="  ", limit=80, color=use_clr))
+    if indicators or project_report.infected:
+        lines.append("\nNext step: preview safe automated removal with:")
+        lines.append("  polinrider-shield clean --machine")
+        lines.append("  polinrider-shield clean --machine --apply")
+    else:
         lines.append("\nClean — no known PolinRider / TasksJacker / BeaverTail indicators found.")
     return "\n".join(lines)
 
@@ -214,16 +226,41 @@ def render_machine_json(
     indicators: Sequence[HostIndicator],
     project_report: ScanReport,
     npm_checked: int,
+    *,
+    ext_counts: dict[str, int] | None = None,
 ) -> str:
     payload = {
         "tool": "polinrider-shield",
         "version": __version__,
         "clean": (not indicators) and (not project_report.infected),
         "npm_files_checked": npm_checked,
+        "extensions_checked": ext_counts or {},
         "host_indicators": [i.to_dict() for i in indicators],
         "project_scan": project_report.to_dict(),
     }
     return json.dumps(payload, indent=2)
+
+
+def render_extensions_text(
+    indicators: Sequence[HostIndicator],
+    counts: dict[str, int],
+    *,
+    color: bool | None = None,
+) -> str:
+    use_clr = _use_color() if color is None else color
+    lines = [
+        f"Checked {counts.get('editor_extensions', 0)} VS Code/editor extension(s) and "
+        f"{counts.get('browser_extensions', 0)} Chrome/Chromium browser extension(s)."
+    ]
+    if not indicators:
+        lines.append("Clean — no malicious or suspiciously sideloaded extensions found.")
+        return "\n".join(lines)
+    lines.append(f"\nSUSPICIOUS / INFECTED EXTENSIONS ({len(indicators)}):")
+    for ind in indicators:
+        lines.append(f"  {_badge(ind.severity, use_clr)} [{ind.category}] {ind.target}: {ind.reason}")
+        if ind.remediation:
+            lines.append(f"     -> {ind.remediation}")
+    return "\n".join(lines)
 
 
 def render_rules_text() -> str:

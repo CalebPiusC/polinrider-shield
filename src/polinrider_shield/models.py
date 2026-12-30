@@ -129,6 +129,7 @@ class HostIndicator:
     target: str
     reason: str
     remediation: str = ""
+    artifact_root: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -139,6 +140,8 @@ class HostIndicator:
         }
         if self.remediation:
             out["remediation"] = self.remediation
+        if self.artifact_root:
+            out["artifact_root"] = self.artifact_root
         return out
 
 
