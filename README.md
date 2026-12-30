@@ -46,7 +46,7 @@ uv tool install git+https://github.com/Emerald-dev0/polinrider-shield.git
 # Or from a local checkout
 git clone https://github.com/Emerald-dev0/polinrider-shield.git
 cd polinrider-shield
-python3 -m pip install --no-deps --no-build-isolation -e .
+python3 -m pip install -e .
 ```
 
 Both `polinrider-shield` and the short alias `shield` are installed.

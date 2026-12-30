@@ -15,8 +15,8 @@ Contributions are welcome — especially new verified IOCs, structural detection
 git clone https://github.com/Emerald-dev0/polinrider-shield.git
 cd polinrider-shield
 
-# Editable install (no external deps needed)
-python3 -m pip install --no-deps --no-build-isolation -e .
+# Editable install
+python3 -m pip install -e .
 
 # Run the full test suite
 python3 -m unittest discover -s tests -v
