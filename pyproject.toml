@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "polinrider-shield"
-version = "1.0.0"
+version = "1.1.0"
 description = "Zero-dependency local, Git, and CI defense against PolinRider, TasksJacker, BeaverTail, and Contagious Interview developer malware."
 readme = "README.md"
 license = { text = "MIT" }

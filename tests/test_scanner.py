@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from polinrider_shield.config import find_real_binary
+from polinrider_shield.config import find_real_binary, safe_tempdir
 from polinrider_shield.iocs import IOCBundle
 from polinrider_shield.scanner import (
     scan_commit_diff,
@@ -66,7 +66,7 @@ class ScannerTest(unittest.TestCase):
             self.assertEqual(rep.skipped_files, 1)
 
     def test_scan_history_finds_removed_infected_blob_and_commit(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with safe_tempdir() as tmp:
             repo = Path(tmp)
             _git(repo, "init", "-b", "main")
             (repo / "app.js").write_text("console.log('clean');\n", encoding="utf-8")
@@ -95,7 +95,7 @@ class ScannerTest(unittest.TestCase):
             self.assertTrue(any("compromised commit" in c for f in hist.findings for c in f.commits))
 
     def test_scan_staged_and_commit_diff(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with safe_tempdir() as tmp:
             repo = Path(tmp)
             _git(repo, "init", "-b", "main")
             (repo / "index.js").write_text("export const a = 1;\n", encoding="utf-8")

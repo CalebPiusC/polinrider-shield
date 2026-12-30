@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import os
 import re
-import tempfile
 from pathlib import Path
 from typing import Iterable, Sequence
 
-from .config import DEFAULT_MAX_FILE_BYTES, IgnoreRules, home_dir, load_ignore_rules, run_cmd, shield_home
+from .config import DEFAULT_MAX_FILE_BYTES, IgnoreRules, home_dir, load_ignore_rules, run_cmd, safe_tempdir, shield_home
 from .iocs import IOCBundle
 from .models import Finding, ScanReport, Severity
 from .rules import RULES, analyze_file, worth_reading
@@ -588,7 +587,7 @@ def scan_github_repo(
     # Never trust .shieldignore from an untrusted remote repo; use only local global ignore.
     effective_ignore = ignore if ignore is not None else load_ignore_rules(None)
 
-    with tempfile.TemporaryDirectory(prefix="polinrider-gh-") as tmp:
+    with safe_tempdir(prefix="polinrider-gh-") as tmp:
         git_dir = Path(tmp) / "repo.git"
         run_cmd(
             "git",

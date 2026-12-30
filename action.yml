@@ -61,6 +61,7 @@ runs:
         INPUT_NO_IGNORE: "${{ inputs.no-ignore }}"
       run: |
         set -euo pipefail
+        PY="$(command -v python3 || command -v python)"
         common_args=(--min-severity "$INPUT_MIN_SEVERITY")
         if [ -n "$INPUT_IOCS_FILE" ]; then
           common_args+=(--iocs "$INPUT_IOCS_FILE")
@@ -72,9 +73,9 @@ runs:
         rc=0
         if [ "$INPUT_MODE" = "working-tree" ] || [ "$INPUT_MODE" = "both" ]; then
           if [ -n "$INPUT_SARIF_FILE" ]; then
-            python3 -m polinrider_shield scan "$INPUT_PATH" "${common_args[@]}" --format sarif --output "$INPUT_SARIF_FILE" || rc=$?
+            "$PY" -m polinrider_shield scan "$INPUT_PATH" "${common_args[@]}" --format sarif --output "$INPUT_SARIF_FILE" || rc=$?
           fi
-          python3 -m polinrider_shield scan "$INPUT_PATH" "${common_args[@]}" --format "$INPUT_FORMAT" || rc=$?
+          "$PY" -m polinrider_shield scan "$INPUT_PATH" "${common_args[@]}" --format "$INPUT_FORMAT" || rc=$?
         fi
 
         if [ "$INPUT_MODE" = "history" ] || [ "$INPUT_MODE" = "both" ]; then
@@ -82,7 +83,7 @@ runs:
           if [ "$INPUT_FAIL_ON_HISTORY" = "true" ]; then
             hist_args+=(--fail-on-any)
           fi
-          python3 -m polinrider_shield history "$INPUT_PATH" "${hist_args[@]}" || rc=$?
+          "$PY" -m polinrider_shield history "$INPUT_PATH" "${hist_args[@]}" || rc=$?
         fi
 
         exit "$rc"

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from polinrider_shield.config import ShieldConfig, find_real_binary
+from polinrider_shield.config import ShieldConfig, find_real_binary, safe_tempdir
 from polinrider_shield.hooks import execute_hook
 from polinrider_shield.iocs import IOCBundle
 
@@ -57,7 +57,7 @@ class HooksTest(unittest.TestCase):
         self._shield_tmp.cleanup()
 
     def test_pre_commit_blocks_infected_staged_file_and_passes_clean(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with safe_tempdir() as tmp:
             repo = Path(tmp)
             _git(repo, "init", "-b", "main")
             (repo / "clean.js").write_text("export const ok = 1;\n", encoding="utf-8")
@@ -72,7 +72,7 @@ class HooksTest(unittest.TestCase):
             self.assertEqual(execute_hook("pre-commit", [], self.iocs, cwd=repo, config=self.cfg), 1)
 
     def test_pre_push_blocks_infected_commit(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with safe_tempdir() as tmp:
             repo = Path(tmp)
             _git(repo, "init", "-b", "main")
             (repo / "a.js").write_text("export const ok = 1;\n", encoding="utf-8")
@@ -103,12 +103,12 @@ class HooksTest(unittest.TestCase):
         from polinrider_shield.hooks import _render_hook_shim
 
         src_dir = str(Path(__file__).resolve().parent.parent / "src")
-        with tempfile.TemporaryDirectory() as tmp:
+        with safe_tempdir() as tmp:
             t = Path(tmp)
             hooks_d = t / "global-hooks"
             hooks_d.mkdir()
             shim = hooks_d / "pre-commit"
-            shim.write_text(_render_hook_shim("pre-commit", [sys.executable, "-m", "polinrider_shield"]), encoding="utf-8")
+            shim.write_text(_render_hook_shim("pre-commit", [sys.executable, "-m", "polinrider_shield"]), encoding="utf-8", newline="\n")
             os.chmod(shim, 0o755)
 
             repo = t / "repo"
@@ -117,7 +117,7 @@ class HooksTest(unittest.TestCase):
             # Install a repo-local pre-commit hook that records execution
             marker = repo / ".local-hook-ran"
             local_hook = repo / ".git" / "hooks" / "pre-commit"
-            local_hook.write_text(f"#!/bin/sh\necho ran >> '{marker}'\nexit 0\n", encoding="utf-8")
+            local_hook.write_text(f"#!/bin/sh\necho ran >> '{marker.as_posix()}'\nexit 0\n", encoding="utf-8", newline="\n")
             os.chmod(local_hook, 0o755)
 
             env = {

@@ -2,6 +2,17 @@
 
 All notable changes to PolinRider Shield are documented here.
 
+## [1.1.0] - 2026-12-30
+
+### Added
+- **Full Windows native support**:
+  - Generates native `git.cmd` & `gh.cmd` wrappers (for PowerShell & CMD) alongside POSIX `git` & `gh` wrappers (for Git Bash) in `%LOCALAPPDATA%\polinrider-shield\bin`.
+  - Automated background watchdog installation/removal/status via Windows Task Scheduler (`schtasks.exe`) and Windows desktop toast notifications via PowerShell (`CREATE_NO_WINDOW`).
+  - Safe read-only Git object cleanup (`safe_tempdir`) and Windows-compatible MSYS2 hook paths.
+- **macOS `launchd` hardening**: uses modern `launchctl bootstrap`/`bootout gui/<uid>` with fallback to `load -w` and injects Homebrew `PATH` inside the LaunchAgent plist.
+- **Non-systemd Linux / WSL fallback**: automatically falls back to a managed user `crontab` entry when `systemd --user` is not active.
+- **Cross-platform CI matrix**: tests and composite GitHub Action smoke tests run across `ubuntu-latest`, `macos-latest`, and `windows-latest`.
+
 ## [1.0.0] - 2026-12-30
 
 ### Added

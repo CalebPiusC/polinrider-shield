@@ -1,4 +1,4 @@
-"""PATH wrappers and pre-execution scanners for git (clone/pull/merge/checkout/switch) and gh (repo clone)."""
+"""Cross-platform PATH wrappers and pre-execution scanners for git and gh."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import re
 import shlex
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import Sequence
 
@@ -17,7 +16,9 @@ from .config import (
     find_real_binary,
     is_wrapper_file,
     load_ignore_rules,
+    os_name,
     run_cmd,
+    safe_tempdir,
     shield_cli_command,
 )
 from .daemon import log_alert, send_notification
@@ -34,7 +35,12 @@ GIT_WRAPPER_TEMPLATE = """#!/bin/sh
 
 REAL_GIT={real_git}
 if [ ! -x "$REAL_GIT" ]; then
-    REAL_GIT="/usr/bin/git"
+    for cand in /opt/homebrew/bin/git /usr/local/bin/git /usr/bin/git; do
+        if [ -x "$cand" ]; then
+            REAL_GIT="$cand"
+            break
+        fi
+    done
 fi
 
 if [ "${{SHIELD_BYPASS:-0}}" = "1" ] || [ "${{SHIELD_ALLOW_INFECTED:-0}}" = "1" ]; then
@@ -83,7 +89,12 @@ GH_WRAPPER_TEMPLATE = """#!/bin/sh
 
 REAL_GH={real_gh}
 if [ ! -x "$REAL_GH" ]; then
-    REAL_GH="/usr/bin/gh"
+    for cand in /opt/homebrew/bin/gh /usr/local/bin/gh /usr/bin/gh; do
+        if [ -x "$cand" ]; then
+            REAL_GH="$cand"
+            break
+        fi
+    done
 fi
 
 if [ "${{SHIELD_BYPASS:-0}}" = "1" ] || [ "${{SHIELD_ALLOW_INFECTED:-0}}" = "1" ]; then
@@ -97,6 +108,107 @@ fi
 exec "$REAL_GH" "$@"
 """
 
+GIT_CMD_WRAPPER_TEMPLATE = """@echo off
+rem polinrider-shield wrapper for `git`
+rem Scans repositories BEFORE clone, pull, merge, checkout, or switch writes infected files to disk.
+rem Override for a single command: set SHIELD_ALLOW_INFECTED=1
+setlocal EnableExtensions
+set "REAL_GIT={real_git}"
+if "%SHIELD_BYPASS%"=="1" goto :run_git
+if "%SHIELD_ALLOW_INFECTED%"=="1" goto :run_git
+
+set "SUBCMD="
+:parse_loop
+if "%~1"=="" goto :after_parse
+if "%~1"=="-c" goto :shield_generic
+if "%~1"=="-C" (shift & shift & goto :parse_loop)
+if "%~1"=="--git-dir" (shift & shift & goto :parse_loop)
+if "%~1"=="--work-tree" (shift & shift & goto :parse_loop)
+if "%~1"=="--namespace" (shift & shift & goto :parse_loop)
+if "%~1"=="--super-prefix" (shift & shift & goto :parse_loop)
+if "%~1"=="--config-env" (shift & shift & goto :parse_loop)
+set "ARG=%~1"
+if "%ARG:~0,1%"=="-" (shift & goto :parse_loop)
+set "SUBCMD=%~1"
+:after_parse
+
+if /I "%SUBCMD%"=="clone" goto :shield_subcmd
+if /I "%SUBCMD%"=="pull" goto :shield_subcmd
+if /I "%SUBCMD%"=="merge" goto :shield_subcmd
+if /I "%SUBCMD%"=="checkout" goto :shield_subcmd
+if /I "%SUBCMD%"=="switch" goto :shield_subcmd
+goto :run_git
+
+:shield_subcmd
+{shield_cmd} pre-%SUBCMD% -- %*
+if errorlevel 1 exit /b %errorlevel%
+goto :run_git
+
+:shield_generic
+{shield_cmd} pre-git -- %*
+if errorlevel 1 exit /b %errorlevel%
+
+:run_git
+"%REAL_GIT%" %*
+exit /b %errorlevel%
+"""
+
+GH_CMD_WRAPPER_TEMPLATE = """@echo off
+rem polinrider-shield wrapper for `gh`
+rem Scans GitHub repositories BEFORE `gh repo clone` writes files to your workspace.
+setlocal EnableExtensions
+set "REAL_GH={real_gh}"
+if "%SHIELD_BYPASS%"=="1" goto :run_gh
+if "%SHIELD_ALLOW_INFECTED%"=="1" goto :run_gh
+
+if /I "%~1"=="repo" if /I "%~2"=="clone" (
+    {shield_cmd} pre-gh-clone -- %*
+    if errorlevel 1 exit /b %errorlevel%
+)
+
+:run_gh
+"%REAL_GH%" %*
+exit /b %errorlevel%
+"""
+
+
+def _quote_cmd_argv(argv: Sequence[str]) -> str:
+    parts: list[str] = []
+    for arg in argv:
+        if any(ch.isspace() or ch in '"&|<>^' for ch in arg):
+            parts.append('"' + arg.replace('"', '\\"') + '"')
+        else:
+            parts.append(arg)
+    return " ".join(parts)
+
+
+def render_git_cmd_wrapper(real_git: str, cli_cmd: Sequence[str]) -> str:
+    return GIT_CMD_WRAPPER_TEMPLATE.format(
+        real_git=real_git,
+        shield_cmd=_quote_cmd_argv(cli_cmd),
+    )
+
+
+def render_gh_cmd_wrapper(real_gh: str, cli_cmd: Sequence[str]) -> str:
+    return GH_CMD_WRAPPER_TEMPLATE.format(
+        real_gh=real_gh,
+        shield_cmd=_quote_cmd_argv(cli_cmd),
+    )
+
+
+def path_setup_hint(target_dir: Path | None = None) -> str:
+    bdir = target_dir or bin_dir()
+    plat = os_name()
+    if plat == "windows":
+        return (
+            f'Run in PowerShell to prepend to user PATH:\n'
+            f'  [Environment]::SetEnvironmentVariable("Path", "{bdir};" + '
+            f'[Environment]::GetEnvironmentVariable("Path", "User"), "User")'
+        )
+    if plat == "macos":
+        return f'Add to ~/.zshrc:  export PATH="{bdir}:$PATH"'
+    return f'Add to ~/.bashrc (or ~/.profile):  export PATH="{bdir}:$PATH"'
+
 
 def install_wrappers(
     *,
@@ -106,44 +218,69 @@ def install_wrappers(
     bdir = target_dir or bin_dir()
     bdir.mkdir(parents=True, exist_ok=True)
     cmd = list(cli_cmd) if cli_cmd is not None else shield_cli_command()
-    shield_cmd = " ".join(shlex.quote(p) for p in cmd)
+    posix_cmd = " ".join(shlex.quote(p.replace("\\", "/") if os.name == "nt" else p) for p in cmd)
 
     real_git = find_real_binary("git")
     real_gh = find_real_binary("gh")
+    posix_real_git = real_git.replace("\\", "/") if os.name == "nt" else real_git
+    posix_real_gh = real_gh.replace("\\", "/") if os.name == "nt" else real_gh
 
+    installed: list[str] = []
+
+    # 1. POSIX `git` wrapper (Linux, macOS, and Git Bash on Windows)
     git_wrapper = bdir / "git"
     if git_wrapper.exists() and not is_wrapper_file(git_wrapper):
         return False, f"Refusing to overwrite non-shield executable at {git_wrapper}"
     git_wrapper.write_text(
-        GIT_WRAPPER_TEMPLATE.format(real_git=shlex.quote(real_git), shield_cmd=shield_cmd),
+        GIT_WRAPPER_TEMPLATE.format(real_git=shlex.quote(posix_real_git), shield_cmd=posix_cmd),
         encoding="utf-8",
         newline="\n",
     )
     os.chmod(git_wrapper, 0o755)
+    installed.append(str(git_wrapper))
 
-    installed = [str(git_wrapper)]
+    # 2. Windows native `git.cmd` wrapper (PowerShell & CMD)
+    if os_name() == "windows":
+        git_cmd_wrapper = bdir / "git.cmd"
+        if git_cmd_wrapper.exists() and not is_wrapper_file(git_cmd_wrapper):
+            return False, f"Refusing to overwrite non-shield executable at {git_cmd_wrapper}"
+        git_cmd_wrapper.write_text(
+            render_git_cmd_wrapper(real_git, cmd),
+            encoding="utf-8",
+            newline="\r\n",
+        )
+        installed.append(str(git_cmd_wrapper))
+
+    # 3. `gh` wrappers (if gh CLI is installed)
     if os.path.exists(real_gh) or real_gh != "gh":
         gh_wrapper = bdir / "gh"
         if not gh_wrapper.exists() or is_wrapper_file(gh_wrapper):
             gh_wrapper.write_text(
-                GH_WRAPPER_TEMPLATE.format(real_gh=shlex.quote(real_gh), shield_cmd=shield_cmd),
+                GH_WRAPPER_TEMPLATE.format(real_gh=shlex.quote(posix_real_gh), shield_cmd=posix_cmd),
                 encoding="utf-8",
                 newline="\n",
             )
             os.chmod(gh_wrapper, 0o755)
             installed.append(str(gh_wrapper))
+        if os_name() == "windows":
+            gh_cmd_wrapper = bdir / "gh.cmd"
+            if not gh_cmd_wrapper.exists() or is_wrapper_file(gh_cmd_wrapper):
+                gh_cmd_wrapper.write_text(
+                    render_gh_cmd_wrapper(real_gh, cmd),
+                    encoding="utf-8",
+                    newline="\r\n",
+                )
+                installed.append(str(gh_cmd_wrapper))
 
-    path_entries = [os.path.normpath(p) for p in os.environ.get("PATH", "").split(os.pathsep) if p]
-    norm_bdir = os.path.normpath(str(bdir))
-    in_path = norm_bdir in path_entries
-    note = "" if in_path else f" Note: add {bdir} before /usr/bin in your PATH."
+    st = wrappers_status(target_dir=bdir)
+    note = "" if st["git_wrapper_active_on_path"] else f"\n  {path_setup_hint(bdir)}"
     return True, f"Installed PATH wrappers: {', '.join(installed)}.{note}"
 
 
 def uninstall_wrappers(*, target_dir: Path | None = None) -> tuple[bool, str]:
     bdir = target_dir or bin_dir()
     removed: list[str] = []
-    for name in ("git", "gh"):
+    for name in ("git", "git.cmd", "gh", "gh.cmd"):
         p = bdir / name
         if p.exists() and is_wrapper_file(p):
             p.unlink()
@@ -155,16 +292,27 @@ def uninstall_wrappers(*, target_dir: Path | None = None) -> tuple[bool, str]:
 
 def wrappers_status(*, target_dir: Path | None = None) -> dict[str, object]:
     bdir = target_dir or bin_dir()
-    git_p = bdir / "git"
-    gh_p = bdir / "gh"
-    path_entries = [os.path.normpath(p) for p in os.environ.get("PATH", "").split(os.pathsep) if p]
-    norm_bdir = os.path.normpath(str(bdir))
+    is_win = os_name() == "windows"
+    git_p = bdir / ("git.cmd" if is_win else "git")
+    gh_p = bdir / ("gh.cmd" if is_win else "gh")
+    path_entries = [os.path.normcase(os.path.normpath(p)) for p in os.environ.get("PATH", "").split(os.pathsep) if p]
+    norm_bdir = os.path.normcase(os.path.normpath(str(bdir)))
+
     git_first = False
-    for entry in path_entries:
-        cand = Path(entry) / "git"
-        if cand.exists() and os.access(cand, os.X_OK):
-            git_first = is_wrapper_file(cand)
+    exts = [".cmd", ".bat", ".exe", ""] if is_win else [""]
+    for raw_entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not raw_entry:
+            continue
+        found_in_dir = False
+        for ext in exts:
+            cand = Path(raw_entry) / f"git{ext}"
+            if cand.is_file() and (is_win or os.access(cand, os.X_OK)):
+                git_first = is_wrapper_file(cand)
+                found_in_dir = True
+                break
+        if found_in_dir:
             break
+
     return {
         "bin_dir": str(bdir),
         "git_wrapper_installed": is_wrapper_file(git_p),
@@ -187,7 +335,6 @@ def split_git_argv(argv: Sequence[str], subcmd_index: int | None) -> tuple[list[
         items = items[1:]
     if subcmd_index is not None and 1 <= subcmd_index <= len(items):
         return items[: subcmd_index - 1], items[subcmd_index - 1], items[subcmd_index:]
-    # Fallback scan if subcmd_index wasn't supplied
     skip_next = False
     for idx, arg in enumerate(items):
         if skip_next:
@@ -373,18 +520,13 @@ def parse_git_merge_args(argv: Sequence[str]) -> tuple[list[str], bool]:
 
 
 def parse_git_checkout_args(subcmd: str, argv: Sequence[str]) -> tuple[str | None, bool]:
-    """Extract target commit-ish from `git checkout` or `git switch` args.
-
-    Returns (target_rev_or_none, skip_scan). Path-only checkouts (`git checkout -- file`)
-    and new branches starting from HEAD (`git checkout -b feat`) return (None, True).
-    """
+    """Extract target commit-ish from `git checkout` or `git switch` args."""
     value_opts = {
         "-b", "-B", "-c", "-C", "--create", "--force-create",
         "--orphan", "--conflict", "--pathspec-from-file",
     }
     skip_flags = {"-h", "--help", "--ours", "--theirs", "-p", "--patch"}
 
-    creating_branch = False
     positionals: list[str] = []
     i = 0
     while i < len(argv):
@@ -392,7 +534,6 @@ def parse_git_checkout_args(subcmd: str, argv: Sequence[str]) -> tuple[str | Non
         if a in skip_flags:
             return None, True
         if a == "--":
-            # Anything after `--` is pathspecs, not a commit-ish.
             break
         if a == "-":
             positionals.append("@{-1}")
@@ -400,12 +541,10 @@ def parse_git_checkout_args(subcmd: str, argv: Sequence[str]) -> tuple[str | Non
             continue
         if a.startswith("-"):
             if a in ("-b", "-B", "-c", "-C", "--create", "--force-create"):
-                creating_branch = True
                 if i + 1 < len(argv):
                     i += 2
                     continue
             elif a.startswith(("--create=", "--force-create=")):
-                creating_branch = True
                 i += 1
                 continue
             elif a in value_opts and i + 1 < len(argv):
@@ -418,9 +557,7 @@ def parse_git_checkout_args(subcmd: str, argv: Sequence[str]) -> tuple[str | Non
 
     if not positionals:
         return None, True
-    # When creating a branch (`git checkout -b new start-point`), the first remaining positional is start-point.
-    # Otherwise, the first positional might be a branch/commit OR a file path; caller verifies via rev-parse.
-    _ = (subcmd, creating_branch)
+    _ = subcmd
     return positionals[0], False
 
 
@@ -441,7 +578,11 @@ def _report_blocked(
         print(line, file=sys.stderr)
     print("\nNo infected files were written to your working tree.", file=sys.stderr)
     print("If you intentionally need to inspect this repo for forensics, override with:", file=sys.stderr)
-    print(f"  SHIELD_ALLOW_INFECTED=1 {override_hint}\n", file=sys.stderr)
+    if os_name() == "windows":
+        print(f"  cmd: set SHIELD_ALLOW_INFECTED=1 && {override_hint}", file=sys.stderr)
+        print(f"  PowerShell: $env:SHIELD_ALLOW_INFECTED=1; {override_hint}\n", file=sys.stderr)
+    else:
+        print(f"  SHIELD_ALLOW_INFECTED=1 {override_hint}\n", file=sys.stderr)
 
     log_alert([f"{action} blocked ({target}): {f.rule_id} {f.path}: {f.reason}" for f in findings[:5]])
     send_notification(
@@ -462,7 +603,7 @@ def scan_url_before_clone(
     """Bare shallow-clone into a temp directory and scan blobs before touching the workspace."""
     ignore = load_ignore_rules(None)  # Never trust untrusted repo's .shieldignore
     real_git = find_real_binary("git")
-    with tempfile.TemporaryDirectory(prefix="polinrider-preclone-") as tmp:
+    with safe_tempdir(prefix="polinrider-preclone-") as tmp:
         git_dir = Path(tmp) / "repo.git"
         cmd = [
             real_git,
@@ -480,7 +621,6 @@ def scan_url_before_clone(
             stderr=subprocess.PIPE,
         )
         if proc.returncode != 0:
-            # Let the real git/gh command show its normal auth/network/typo error.
             return None
         revs = run_cmd("git", "for-each-ref", "--format=%(refname)", "refs/heads", cwd=git_dir).split()
         if not revs:
@@ -507,6 +647,27 @@ def scan_url_before_clone(
         return findings
 
 
+def handle_pre_git(
+    argv: Sequence[str],
+    iocs: IOCBundle,
+    *,
+    cwd: str | Path | None = None,
+    config: ShieldConfig | None = None,
+) -> int:
+    """Generic git argv dispatcher (used by Windows git.cmd when `-c k=v` is present)."""
+    _, subcmd, _ = split_git_argv(argv, None)
+    sub = subcmd.lower()
+    if sub == "clone":
+        return handle_pre_clone(argv, iocs, subcmd_index=None, config=config)
+    if sub == "pull":
+        return handle_pre_pull(argv, iocs, subcmd_index=None, cwd=cwd, config=config)
+    if sub == "merge":
+        return handle_pre_merge(argv, iocs, subcmd_index=None, cwd=cwd, config=config)
+    if sub in ("checkout", "switch"):
+        return handle_pre_checkout(sub, argv, iocs, subcmd_index=None, cwd=cwd, config=config)
+    return 0
+
+
 def handle_pre_clone(
     argv: Sequence[str],
     iocs: IOCBundle,
@@ -517,8 +678,9 @@ def handle_pre_clone(
     cfg = config or ShieldConfig.load()
     if "clone" not in cfg.intercept_commands:
         return 0
-    if subcmd_index is not None:
-        _, _, clone_args = split_git_argv(argv, subcmd_index)
+    _, sub, rest = split_git_argv(argv, subcmd_index)
+    if subcmd_index is not None or sub == "clone":
+        clone_args = rest
     else:
         clone_args = list(argv[1:] if argv and argv[0] == "--" else argv)
 
@@ -630,7 +792,6 @@ def _read_mergeable_fetch_heads(
             shas.append(sha)
 
     if not shas:
-        # Fallback (e.g. `git pull --all` where FETCH_HEAD marks all entries not-for-merge)
         up = run_cmd(
             "git",
             *global_args,
@@ -669,7 +830,6 @@ def handle_pre_pull(
     if repo_root is None:
         return 0
 
-    # Sanitize refspecs with `src:dst` so pre-fetch never mutates a local branch ref.
     safe_refspecs = [r.split(":", 1)[0] for r in refspecs if r.split(":", 1)[0]]
 
     real_git = find_real_binary("git")
@@ -695,7 +855,6 @@ def handle_pre_pull(
         stderr=subprocess.PIPE,
     )
     if proc.returncode != 0:
-        # Let real `git pull` report auth/offline/remote errors naturally.
         return 0
 
     targets = _read_mergeable_fetch_heads(repo_root, global_args)
@@ -707,7 +866,6 @@ def handle_pre_pull(
     )
     head_sha = head_probe.stdout.decode(errors="replace").strip() if head_probe.returncode == 0 else None
 
-    # Never trust untrusted incoming .shieldignore!
     ignore = load_ignore_rules(None)
     findings: list[Finding] = []
     for sha in targets:
@@ -827,7 +985,6 @@ def handle_pre_checkout(
         "git", *global_args, "rev-parse", "--verify", "-q", f"{target}^{{commit}}", cwd=repo_root, ok=False
     )
     if tp.returncode != 0:
-        # Probably a file path checkout or typo — let real git handle it.
         return 0
     target_sha = tp.stdout.decode(errors="replace").strip()
 

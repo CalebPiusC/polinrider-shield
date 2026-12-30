@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
-from .config import HOOK_MARKER, ShieldConfig, hooks_dir, load_ignore_rules, run_cmd, shield_cli_command
+from .config import HOOK_MARKER, ShieldConfig, hooks_dir, load_ignore_rules, rmtree_safe, run_cmd, shield_cli_command
 from .daemon import log_alert, send_notification
 from .iocs import IOCBundle
 from .models import Finding
@@ -52,7 +52,9 @@ BLOCKING_HOOKS = frozenset({"pre-commit", "pre-merge-commit", "pre-push"})
 
 
 def _render_hook_shim(name: str, cli_cmd: Sequence[str]) -> str:
-    cmd_str = " ".join(shlex.quote(part) for part in cli_cmd)
+    # Normalize backslashes to forward slashes so Git for Windows' bundled MSYS2 /bin/sh resolves executables cleanly.
+    normalized_cmd = [part.replace("\\", "/") if os.name == "nt" else part for part in cli_cmd]
+    cmd_str = " ".join(shlex.quote(part) for part in normalized_cmd)
     header = (
         "#!/bin/sh\n"
         f"{HOOK_MARKER} ({name}). Remove with: polinrider-shield guard --off\n"
@@ -157,7 +159,7 @@ def disable_guard() -> tuple[bool, str]:
     if current and os.path.normpath(current) == os.path.normpath(target):
         run_cmd("git", "config", "--global", "--unset", "core.hooksPath", ok=False)
     if hdir.exists():
-        shutil.rmtree(hdir, ignore_errors=True)
+        rmtree_safe(hdir)
     return True, "Global Git hooks disabled."
 
 

@@ -88,17 +88,41 @@ class HostChecksTest(unittest.TestCase):
         hits = check_process_lines(lines, self.iocs)
         self.assertEqual(len(hits), 1)
 
-    def test_systemd_units_are_portable(self) -> None:
-        from polinrider_shield.daemon import render_systemd_service, render_systemd_timer
+    def test_cross_platform_daemon_renderers(self) -> None:
+        from polinrider_shield.daemon import (
+            WINDOWS_TASK_NAME,
+            build_windows_schtasks_create_args,
+            render_cron_line,
+            render_launchd_plist,
+            render_systemd_service,
+            render_systemd_timer,
+        )
 
+        # Linux systemd
         svc = render_systemd_service(["/usr/local/bin/polinrider-shield"])
         self.assertIn("ExecStart=/usr/local/bin/polinrider-shield watchdog", svc)
         self.assertIn("unix:path=%t/bus", svc)
         self.assertNotIn("/run/user/1000", svc)
         self.assertNotIn("DISPLAY=:0", svc)
+        self.assertIn("OnCalendar=*:0/10", render_systemd_timer(10))
 
-        tmr = render_systemd_timer(10)
-        self.assertIn("OnCalendar=*:0/10", tmr)
+        # Linux cron fallback
+        cron = render_cron_line(15, ["/usr/local/bin/polinrider-shield"])
+        self.assertTrue(cron.startswith("*/15 * * * *"))
+        self.assertIn("# polinrider-shield-watchdog", cron)
+
+        # macOS launchd
+        plist = render_launchd_plist(10, ["/opt/homebrew/bin/polinrider-shield"])
+        self.assertEqual(plist["StartInterval"], 600)
+        self.assertIn("/opt/homebrew/bin", plist["EnvironmentVariables"]["PATH"])
+        self.assertEqual(plist["ProgramArguments"], ["/opt/homebrew/bin/polinrider-shield", "watchdog"])
+
+        # Windows Task Scheduler
+        win_args = build_windows_schtasks_create_args(15, [r"C:\Program Files\Python312\python.exe", "-m", "polinrider_shield"])
+        self.assertEqual(win_args[0], "schtasks")
+        self.assertIn(WINDOWS_TASK_NAME, win_args)
+        self.assertIn("15", win_args)
+        self.assertTrue(any('"C:\\Program Files\\Python312\\python.exe" -m polinrider_shield watchdog' in a for a in win_args))
 
 
 if __name__ == "__main__":

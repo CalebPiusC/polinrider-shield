@@ -8,11 +8,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from polinrider_shield.config import ShieldConfig, find_real_binary
+from polinrider_shield.config import ShieldConfig, find_real_binary, os_name, safe_tempdir
 from polinrider_shield.iocs import IOCBundle
 from polinrider_shield.wrappers import (
     handle_pre_checkout,
     handle_pre_clone,
+    handle_pre_git,
     handle_pre_merge,
     handle_pre_pull,
     parse_gh_repo_clone_args,
@@ -20,6 +21,8 @@ from polinrider_shield.wrappers import (
     parse_git_clone_args,
     parse_git_merge_args,
     parse_git_pull_args,
+    render_gh_cmd_wrapper,
+    render_git_cmd_wrapper,
 )
 
 REAL_GIT = find_real_binary("git")
@@ -115,8 +118,19 @@ class WrappersEndToEndTest(unittest.TestCase):
         _git(tmp, "clone", str(remote), str(local))
         return remote, seed, local
 
+    def test_windows_cmd_wrapper_rendering(self) -> None:
+        git_cmd = render_git_cmd_wrapper(r"C:\Program Files\Git\cmd\git.exe", [r"C:\Python312\python.exe", "-m", "polinrider_shield"])
+        self.assertIn("polinrider-shield wrapper", git_cmd)
+        self.assertIn('set "REAL_GIT=C:\\Program Files\\Git\\cmd\\git.exe"', git_cmd)
+        self.assertIn("pre-%SUBCMD% -- %*", git_cmd)
+        self.assertIn("pre-git -- %*", git_cmd)
+
+        gh_cmd = render_gh_cmd_wrapper(r"C:\Program Files\GitHub CLI\gh.exe", ["polinrider-shield"])
+        self.assertIn("polinrider-shield wrapper", gh_cmd)
+        self.assertIn("pre-gh-clone -- %*", gh_cmd)
+
     def test_pre_pull_blocks_infected_incoming_commit_before_merge(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with safe_tempdir() as tmp:
             t = Path(tmp)
             remote, seed, local = self._make_remote_and_local(t)
 
@@ -142,7 +156,7 @@ class WrappersEndToEndTest(unittest.TestCase):
             self.assertFalse((local / ".vscode" / "tasks.json").exists())
 
     def test_pre_pull_allows_clean_incoming_commit(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with safe_tempdir() as tmp:
             t = Path(tmp)
             _, seed, local = self._make_remote_and_local(t)
             (seed / "index.js").write_text("export const ok = 'updated';\n", encoding="utf-8")
@@ -152,9 +166,13 @@ class WrappersEndToEndTest(unittest.TestCase):
 
             rc = handle_pre_pull(["pull"], self.iocs, subcmd_index=1, cwd=local, config=self.cfg)
             self.assertEqual(rc, 0)
+            # Also verify generic pre-git dispatcher (used by Windows git.cmd with -c)
+            rc_gen = handle_pre_git(["-c", "core.autocrlf=false", "pull"], self.iocs, cwd=local, config=self.cfg)
+            self.assertEqual(rc_gen, 0)
+            self.assertEqual(handle_pre_git(["-c", "foo=bar", "status"], self.iocs, cwd=local, config=self.cfg), 0)
 
     def test_pre_clone_blocks_infected_repo_and_allows_clean_repo(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with safe_tempdir() as tmp:
             t = Path(tmp)
             remote, seed, _ = self._make_remote_and_local(t)
 
@@ -177,7 +195,7 @@ class WrappersEndToEndTest(unittest.TestCase):
             self.assertEqual(rc_bad, 1)
 
     def test_pre_merge_and_pre_checkout_block_infected_branch(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with safe_tempdir() as tmp:
             repo = Path(tmp)
             _git(repo, "init", "-b", "main")
             (repo / "app.js").write_text("export const x = 1;\n", encoding="utf-8")
@@ -213,12 +231,12 @@ class WrappersEndToEndTest(unittest.TestCase):
         from polinrider_shield.wrappers import install_wrappers
 
         src_dir = str(Path(__file__).resolve().parent.parent / "src")
-        with tempfile.TemporaryDirectory() as tmp:
+        with safe_tempdir() as tmp:
             t = Path(tmp)
             bin_d = t / "bin"
             ok, _ = install_wrappers(target_dir=bin_d, cli_cmd=[sys.executable, "-m", "polinrider_shield"])
             self.assertTrue(ok)
-            git_wrap = str(bin_d / "git")
+            git_wrap = str(bin_d / ("git.cmd" if os_name() == "windows" else "git"))
 
             remote, seed, local = self._make_remote_and_local(t)
             env = {

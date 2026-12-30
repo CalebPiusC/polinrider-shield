@@ -7,7 +7,8 @@ PolinRider Shield stops repository-borne malware **before infected files ever to
 - **Zero third-party dependencies** — pure Python 3.9+ standard library so your security tool has no dependency supply-chain surface of its own.
 - **Pre-workspace blocking** — intercepts `git clone`, `gh repo clone`, `git pull`, `git merge`, `git checkout`, and `git switch` *before* files hit disk (so malicious `.vscode/tasks.json` or poisoned build configs never reach your editor).
 - **Defense in depth** — global Git hooks (`pre-commit`, `pre-merge-commit`, `pre-push`, `post-checkout`, `post-merge`, `post-rewrite`) protect even when an IDE calls `/usr/bin/git` directly, while safely chaining repo-local hooks.
-- **Host compromise watchdog** — fast (<0.5s) periodic check via Linux `systemd --user` or macOS `launchd` for Stage-3 drop folders, temp markers, tampered `npm`/`corepack` CLIs, live C2 sockets, running payloads, and Python credential-stealing toolkits.
+- **Host compromise watchdog** — fast (<0.5s) periodic check via Linux `systemd --user` (with `cron` fallback), macOS `launchd`, or Windows Task Scheduler (`schtasks`) for Stage-3 drop folders, temp markers, tampered `npm`/`corepack` CLIs, live C2 sockets, running payloads, and Python credential-stealing toolkits.
+- **Cross-platform** — CI-verified on Linux, macOS, and Windows (PowerShell, CMD, Git Bash, and WSL).
 - **Git history forensics & CI** — deduplicated object-DB history scanner (`polinrider-shield history`), JSON/SARIF output, and a ready-to-use GitHub Action (`action.yml`).
 
 ---
@@ -60,10 +61,10 @@ polinrider-shield doctor
 
 `install` sets up:
 1. **Global Git hooks** (`~/.shield/hooks` via `core.hooksPath`)
-2. **Zero-overhead PATH wrappers** (`~/.local/bin/git` and `~/.local/bin/gh` — everyday commands like `git status`/`diff`/`log`/`add` `exec` straight to real `git` in POSIX `/bin/sh` with zero Python startup)
-3. **Background host watchdog** (`systemd --user` timer on Linux, `launchd` LaunchAgent on macOS, every 15 minutes)
+2. **Zero-overhead PATH wrappers** (`~/.local/bin/{git,gh}` on Linux/macOS; `%LOCALAPPDATA%\polinrider-shield\bin\{git.cmd,git,gh.cmd,gh}` on Windows — everyday commands like `git status`/`diff`/`log`/`add` pass straight through to real `git` with zero Python startup)
+3. **Background host watchdog** (Linux `systemd --user` or `cron`, macOS `launchd`, or Windows Task Scheduler, every 15 minutes) + OS-native desktop alerts
 
-Ensure `~/.local/bin` appears before `/usr/bin` in your `PATH`. Run `polinrider-shield doctor` to verify.
+Run `polinrider-shield doctor` after installing — if the wrapper directory isn't yet first on your `PATH`, it prints the exact command for your shell (`~/.bashrc`, `~/.zshrc`, or PowerShell).
 
 ### 3. Lock Your GitHub Repos Against Force-Pushes
 

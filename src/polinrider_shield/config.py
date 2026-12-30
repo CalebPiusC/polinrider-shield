@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import json
 import os
 import platform
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Iterator, Sequence
 
 WRAPPER_MARKERS = (
     b"polinrider-shield wrapper",
@@ -54,7 +57,40 @@ def bin_dir() -> Path:
     override = os.environ.get("POLINRIDER_SHIELD_BIN_DIR")
     if override:
         return Path(override).expanduser().resolve()
+    if os_name() == "windows":
+        local_app = os.environ.get("LOCALAPPDATA")
+        if local_app:
+            return Path(local_app) / "polinrider-shield" / "bin"
     return home_dir() / ".local" / "bin"
+
+
+def _handle_remove_readonly(func: Any, path: str, _exc: Any) -> None:
+    try:
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+        func(path)
+    except OSError:
+        pass
+
+
+def rmtree_safe(path: str | Path) -> None:
+    """Remove a directory tree, clearing read-only attributes (needed for Git objects on Windows)."""
+    p = Path(path)
+    if not p.exists():
+        return
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(p, onexc=_handle_remove_readonly)
+    else:
+        shutil.rmtree(p, onerror=_handle_remove_readonly)
+
+
+@contextlib.contextmanager
+def safe_tempdir(prefix: str = "polinrider-") -> Iterator[str]:
+    """Temporary directory context manager that cleanly removes read-only Git files on Windows."""
+    path = tempfile.mkdtemp(prefix=prefix)
+    try:
+        yield path
+    finally:
+        rmtree_safe(path)
 
 
 def os_name() -> str:
@@ -109,22 +145,41 @@ def find_real_binary(name: str) -> str:
     if candidates:
         return candidates[0]
 
-    # Standard fallbacks if PATH is minimal (e.g., systemd / launchd / cron)
-    fallbacks = {
-        "git": [
-            "/usr/bin/git",
-            "/usr/local/bin/git",
-            "/opt/homebrew/bin/git",
-            "/run/current-system/sw/bin/git",
-        ],
-        "gh": [
-            "/usr/bin/gh",
-            "/usr/local/bin/gh",
-            "/opt/homebrew/bin/gh",
-            "/run/current-system/sw/bin/gh",
-        ],
-    }
+    # Standard fallbacks if PATH is minimal (e.g., systemd / launchd / cron / Task Scheduler)
+    if os_name() == "windows":
+        prog = os.environ.get("ProgramFiles", r"C:\Program Files")
+        prog86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        fallbacks: dict[str, list[str]] = {
+            "git": [
+                os.path.join(prog, "Git", "cmd", "git.exe"),
+                os.path.join(prog, "Git", "bin", "git.exe"),
+                os.path.join(prog86, "Git", "cmd", "git.exe"),
+                os.path.join(local_app, "Programs", "Git", "cmd", "git.exe") if local_app else "",
+            ],
+            "gh": [
+                os.path.join(prog, "GitHub CLI", "gh.exe"),
+                os.path.join(local_app, "Programs", "GitHub CLI", "gh.exe") if local_app else "",
+            ],
+        }
+    else:
+        fallbacks = {
+            "git": [
+                "/opt/homebrew/bin/git",
+                "/usr/local/bin/git",
+                "/usr/bin/git",
+                "/run/current-system/sw/bin/git",
+            ],
+            "gh": [
+                "/opt/homebrew/bin/gh",
+                "/usr/local/bin/gh",
+                "/usr/bin/gh",
+                "/run/current-system/sw/bin/gh",
+            ],
+        }
     for fb in fallbacks.get(name, []):
+        if not fb:
+            continue
         p = Path(fb)
         if p.exists() and os.access(p, os.X_OK) and not is_wrapper_file(p):
             return fb
@@ -160,6 +215,10 @@ def run_cmd(
     if non_interactive:
         env["GIT_TERMINAL_PROMPT"] = "0"
 
+    extra_kwargs: dict[str, Any] = {}
+    if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
+        extra_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+
     try:
         proc = subprocess.run(
             argv,
@@ -169,6 +228,7 @@ def run_cmd(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=timeout,
+            **extra_kwargs,
         )
     except FileNotFoundError as exc:
         if ok:

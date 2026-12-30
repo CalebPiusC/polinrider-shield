@@ -54,9 +54,11 @@ from .wrappers import (
     handle_pre_checkout,
     handle_pre_clone,
     handle_pre_gh_clone,
+    handle_pre_git,
     handle_pre_merge,
     handle_pre_pull,
     install_wrappers,
+    path_setup_hint,
     uninstall_wrappers,
     wrappers_status,
 )
@@ -361,10 +363,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         )
 
     w = wrappers_status()
+    wrapper_name = "git.cmd" if os_name() == "windows" else "git"
     if w["git_wrapper_installed"] and w["git_wrapper_active_on_path"]:
-        ok("Git PATH wrapper", f"Intercepting clone/pull/merge/checkout/switch via {bin_dir() / 'git'}")
+        ok("Git PATH wrapper", f"Intercepting clone/pull/merge/checkout/switch via {bin_dir() / wrapper_name}")
     elif w["git_wrapper_installed"]:
-        warn("Git PATH wrapper", f"Wrapper exists in {w['bin_dir']}, but another git precedes it in PATH.")
+        warn("Git PATH wrapper", f"Wrapper exists in {w['bin_dir']}, but another git precedes it in PATH. {path_setup_hint()}")
     else:
         warn("Git PATH wrapper", "Not installed. Run: polinrider-shield wrappers --on")
 
@@ -384,7 +387,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         else:
             warn("Desktop alerts", "notify-send not found (install libnotify-bin for desktop alerts).")
     elif plat == "macos":
-        ok("Desktop alerts", "osascript available" if shutil.which("osascript") else "osascript missing")
+        if shutil.which("osascript"):
+            ok("Desktop alerts", "osascript available")
+        else:
+            warn("Desktop alerts", "osascript not found")
+    elif plat == "windows":
+        ps = shutil.which("powershell") or shutil.which("pwsh")
+        if ps:
+            ok("Desktop alerts", f"PowerShell toast notifications available ({ps})")
+        else:
+            warn("Desktop alerts", "PowerShell not found for desktop toast notifications.")
 
     cfg = ShieldConfig.load()
     try:
@@ -436,6 +448,12 @@ def cmd_hook(args: argparse.Namespace) -> int:
     cfg = ShieldConfig.load()
     iocs = _load_iocs(cfg)
     return execute_hook(args.name, args.rest, iocs, config=cfg)
+
+
+def cmd_pre_git(args: argparse.Namespace) -> int:
+    cfg = ShieldConfig.load()
+    iocs = _load_iocs(cfg)
+    return handle_pre_git(args.argv, iocs, config=cfg)
 
 
 def cmd_pre_clone(args: argparse.Namespace) -> int:
@@ -601,6 +619,10 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--subcmd-index", type=int, default=None)
         p.add_argument("argv", nargs="*")
         p.set_defaults(go=handler)
+
+    p = sub.add_parser("pre-git")
+    p.add_argument("argv", nargs="*")
+    p.set_defaults(go=cmd_pre_git)
 
     p = sub.add_parser("pre-gh-clone")
     p.add_argument("argv", nargs="*")

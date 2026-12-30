@@ -10,11 +10,21 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+        include:
+          - os: ubuntu-latest
+            python-version: "3.11"
+          - os: ubuntu-latest
+            python-version: "3.12"
+          - os: ubuntu-latest
+            python-version: "3.13"
+          - os: macos-latest
+            python-version: "3.12"
+          - os: windows-latest
+            python-version: "3.12"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,18 +47,26 @@ jobs:
         run: polinrider-shield history . --fail-on-any --no-ignore
 
       - name: Verify SARIF generation
+        shell: bash
         run: |
-          polinrider-shield scan . --format sarif --output /tmp/self.sarif
-          python -c "import json; d = json.load(open('/tmp/self.sarif')); assert d['version'] == '2.1.0'; assert d['runs'][0]['results'] == []"
+          polinrider-shield scan . --format sarif --output self.sarif
+          python -c "import json; d = json.load(open('self.sarif')); assert d['version'] == '2.1.0'; assert d['runs'][0]['results'] == []"
 
   action-smoke:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: ./
         with:
           mode: both
           fail-on-history: "true"
-          sarif-file: /tmp/action.sarif
+          sarif-file: action.sarif
