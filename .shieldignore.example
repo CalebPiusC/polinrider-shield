@@ -1,0 +1,12 @@
+# PolinRider Shield project allowlist (.shieldignore)
+# Copy this file to `.shieldignore` at your repository root to suppress
+# verified false positives while keeping full protection everywhere else.
+#
+# Syntax:
+#   path/glob                 Ignore all rules for matching paths
+#   RULE-ID:path/glob         Ignore a specific rule for matching paths
+#   # comment                 Comments and blank lines are ignored
+#
+# Examples:
+#   PR-008:src/assets/inline-font.ts
+#   src/fixtures/obfuscation-samples/*.js

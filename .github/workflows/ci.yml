@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install package
+        run: python -m pip install --no-deps --no-build-isolation -e .
+
+      - name: Run unit & integration tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Self-scan working tree (dogfooding)
+        run: polinrider-shield scan . --no-ignore
+
+      - name: Self-scan full Git history
+        run: polinrider-shield history . --fail-on-any --no-ignore
+
+      - name: Verify SARIF generation
+        run: |
+          polinrider-shield scan . --format sarif --output /tmp/self.sarif
+          python -c "import json; d = json.load(open('/tmp/self.sarif')); assert d['version'] == '2.1.0'; assert d['runs'][0]['results'] == []"
+
+  action-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./
+        with:
+          mode: both
+          fail-on-history: "true"
+          sarif-file: /tmp/action.sarif

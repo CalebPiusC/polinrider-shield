@@ -1,0 +1,57 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "polinrider-shield"
+version = "1.0.0"
+description = "Zero-dependency local, Git, and CI defense against PolinRider, TasksJacker, BeaverTail, and Contagious Interview developer malware."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+authors = [
+    { name = "Emerald-dev0" },
+]
+keywords = [
+    "security",
+    "malware",
+    "polinrider",
+    "beavertail",
+    "tasksjacker",
+    "contagious-interview",
+    "git-hooks",
+    "supply-chain",
+    "scanner",
+    "sarif",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+    "Topic :: Software Development :: Version Control :: Git",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/Emerald-dev0/polinrider-shield"
+Repository = "https://github.com/Emerald-dev0/polinrider-shield"
+Issues = "https://github.com/Emerald-dev0/polinrider-shield/issues"
+
+[project.scripts]
+polinrider-shield = "polinrider_shield.cli:main"
+shield = "polinrider_shield.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

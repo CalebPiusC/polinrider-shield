@@ -1,0 +1,88 @@
+name: "PolinRider Shield"
+description: "Zero-dependency scanner for PolinRider, TasksJacker, BeaverTail, and Contagious Interview repository malware."
+author: "Emerald-dev0"
+branding:
+  icon: "shield"
+  color: "red"
+
+inputs:
+  path:
+    description: "Repository directory to scan"
+    required: false
+    default: "."
+  mode:
+    description: "Scan mode: working-tree, history, or both"
+    required: false
+    default: "working-tree"
+  ref:
+    description: "Git ref to inspect when mode includes history"
+    required: false
+    default: "HEAD"
+  fail-on-history:
+    description: "Fail the workflow if historical Git blobs match (default: false — reports forensics without blocking)"
+    required: false
+    default: "false"
+  min-severity:
+    description: "Minimum severity to report/fail on: low, medium, high, critical"
+    required: false
+    default: "low"
+  format:
+    description: "Output format: text, json, or sarif"
+    required: false
+    default: "text"
+  sarif-file:
+    description: "Optional file path to also write a SARIF 2.1.0 report for GitHub Code Scanning"
+    required: false
+    default: ""
+  iocs-file:
+    description: "Optional path to a custom IOC JSON file"
+    required: false
+    default: ""
+  no-ignore:
+    description: "Ignore project .shieldignore entries (true/false)"
+    required: false
+    default: "false"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run PolinRider Shield
+      shell: bash
+      env:
+        PYTHONPATH: "${{ github.action_path }}/src"
+        INPUT_PATH: "${{ inputs.path }}"
+        INPUT_MODE: "${{ inputs.mode }}"
+        INPUT_REF: "${{ inputs.ref }}"
+        INPUT_FAIL_ON_HISTORY: "${{ inputs.fail-on-history }}"
+        INPUT_MIN_SEVERITY: "${{ inputs.min-severity }}"
+        INPUT_FORMAT: "${{ inputs.format }}"
+        INPUT_SARIF_FILE: "${{ inputs.sarif-file }}"
+        INPUT_IOCS_FILE: "${{ inputs.iocs-file }}"
+        INPUT_NO_IGNORE: "${{ inputs.no-ignore }}"
+      run: |
+        set -euo pipefail
+        common_args=(--min-severity "$INPUT_MIN_SEVERITY")
+        if [ -n "$INPUT_IOCS_FILE" ]; then
+          common_args+=(--iocs "$INPUT_IOCS_FILE")
+        fi
+        if [ "$INPUT_NO_IGNORE" = "true" ]; then
+          common_args+=(--no-ignore)
+        fi
+
+        rc=0
+        if [ "$INPUT_MODE" = "working-tree" ] || [ "$INPUT_MODE" = "both" ]; then
+          if [ -n "$INPUT_SARIF_FILE" ]; then
+            python3 -m polinrider_shield scan "$INPUT_PATH" "${common_args[@]}" --format sarif --output "$INPUT_SARIF_FILE" || rc=$?
+          fi
+          python3 -m polinrider_shield scan "$INPUT_PATH" "${common_args[@]}" --format "$INPUT_FORMAT" || rc=$?
+        fi
+
+        if [ "$INPUT_MODE" = "history" ] || [ "$INPUT_MODE" = "both" ]; then
+          hist_args=("${common_args[@]}" --ref "$INPUT_REF" --format "$INPUT_FORMAT")
+          if [ "$INPUT_FAIL_ON_HISTORY" = "true" ]; then
+            hist_args+=(--fail-on-any)
+          fi
+          python3 -m polinrider_shield history "$INPUT_PATH" "${hist_args[@]}" || rc=$?
+        fi
+
+        exit "$rc"
