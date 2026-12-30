@@ -2,6 +2,14 @@
 
 All notable changes to PolinRider Shield are documented here.
 
+## [1.2.1] - 2026-12-30
+
+### Added
+- **GitHub Marketplace Action polish (`action.yml`)**:
+  - Structured action outputs: `infected`, `findings-count`, `history-findings-count`, and `sarif-file`.
+  - Automatic Markdown scan summary table written to `$GITHUB_STEP_SUMMARY` (`write-summary: true`).
+  - Cross-platform CI assertions verifying all action outputs on Ubuntu, macOS, and Windows.
+
 ## [1.2.0] - 2026-12-30
 
 ### Added

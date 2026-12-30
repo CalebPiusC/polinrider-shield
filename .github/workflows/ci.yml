@@ -65,8 +65,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: ./
+      - id: shield
+        uses: ./
         with:
           mode: both
           fail-on-history: "true"
           sarif-file: action.sarif
+
+      - name: Verify action outputs
+        shell: bash
+        run: |
+          test "${{ steps.shield.outputs.infected }}" = "false"
+          test "${{ steps.shield.outputs.findings-count }}" = "0"
+          test "${{ steps.shield.outputs.history-findings-count }}" = "0"
+          test "${{ steps.shield.outputs.sarif-file }}" = "action.sarif"
+          test -f action.sarif

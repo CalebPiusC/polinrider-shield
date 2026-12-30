@@ -194,7 +194,8 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: Emerald-dev0/polinrider-shield@v1
+      - id: shield
+        uses: Emerald-dev0/polinrider-shield@v1
         with:
           mode: both
           sarif-file: polinrider.sarif
@@ -202,8 +203,10 @@ jobs:
       - uses: github/codeql-action/upload-sarif@v3
         if: always()
         with:
-          sarif_file: polinrider.sarif
+          sarif_file: ${{ steps.shield.outputs.sarif-file }}
 ```
+
+**Action outputs:** `infected` (`true`/`false`), `findings-count`, `history-findings-count`, and `sarif-file`, plus an automatic Markdown table in the GitHub Actions Job Summary (`write-summary: true`).
 
 ---
 

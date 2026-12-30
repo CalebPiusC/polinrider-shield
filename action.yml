@@ -27,7 +27,7 @@ inputs:
     required: false
     default: "low"
   format:
-    description: "Output format: text, json, or sarif"
+    description: "Console output format: text, json, or sarif"
     required: false
     default: "text"
   sarif-file:
@@ -42,11 +42,30 @@ inputs:
     description: "Ignore project .shieldignore entries (true/false)"
     required: false
     default: "false"
+  write-summary:
+    description: "Append a Markdown scan summary table to the GitHub Actions job summary (true/false)"
+    required: false
+    default: "true"
+
+outputs:
+  infected:
+    description: "Whether working-tree (or history when fail-on-history=true) findings were detected ('true' or 'false')"
+    value: ${{ steps.scan.outputs.infected }}
+  findings-count:
+    description: "Number of working-tree findings detected"
+    value: ${{ steps.scan.outputs.findings-count }}
+  history-findings-count:
+    description: "Number of historical Git blob findings detected (when mode is history or both)"
+    value: ${{ steps.scan.outputs.history-findings-count }}
+  sarif-file:
+    description: "Path to the generated SARIF 2.1.0 file (empty if sarif-file input was not provided)"
+    value: ${{ steps.scan.outputs.sarif-file }}
 
 runs:
   using: "composite"
   steps:
-    - name: Run PolinRider Shield
+    - id: scan
+      name: Run PolinRider Shield
       shell: bash
       env:
         PYTHONPATH: "${{ github.action_path }}/src"
@@ -59,31 +78,109 @@ runs:
         INPUT_SARIF_FILE: "${{ inputs.sarif-file }}"
         INPUT_IOCS_FILE: "${{ inputs.iocs-file }}"
         INPUT_NO_IGNORE: "${{ inputs.no-ignore }}"
+        INPUT_WRITE_SUMMARY: "${{ inputs.write-summary }}"
       run: |
         set -euo pipefail
         PY="$(command -v python3 || command -v python)"
-        common_args=(--min-severity "$INPUT_MIN_SEVERITY")
-        if [ -n "$INPUT_IOCS_FILE" ]; then
-          common_args+=(--iocs "$INPUT_IOCS_FILE")
-        fi
-        if [ "$INPUT_NO_IGNORE" = "true" ]; then
-          common_args+=(--no-ignore)
-        fi
+        "$PY" - <<'PY'
+        import os
+        import sys
+        from pathlib import Path
 
-        rc=0
-        if [ "$INPUT_MODE" = "working-tree" ] || [ "$INPUT_MODE" = "both" ]; then
-          if [ -n "$INPUT_SARIF_FILE" ]; then
-            "$PY" -m polinrider_shield scan "$INPUT_PATH" "${common_args[@]}" --format sarif --output "$INPUT_SARIF_FILE" || rc=$?
-          fi
-          "$PY" -m polinrider_shield scan "$INPUT_PATH" "${common_args[@]}" --format "$INPUT_FORMAT" || rc=$?
-        fi
+        from polinrider_shield import __version__
+        from polinrider_shield.iocs import IOCBundle
+        from polinrider_shield.models import Severity
+        from polinrider_shield.reporting import (
+            render_reports_json,
+            render_reports_sarif,
+            render_reports_text,
+        )
+        from polinrider_shield.scanner import scan_folder, scan_history
 
-        if [ "$INPUT_MODE" = "history" ] || [ "$INPUT_MODE" = "both" ]; then
-          hist_args=("${common_args[@]}" --ref "$INPUT_REF" --format "$INPUT_FORMAT")
-          if [ "$INPUT_FAIL_ON_HISTORY" = "true" ]; then
-            hist_args+=(--fail-on-any)
-          fi
-          "$PY" -m polinrider_shield history "$INPUT_PATH" "${hist_args[@]}" || rc=$?
-        fi
+        scan_path = os.environ.get("INPUT_PATH", ".")
+        mode = os.environ.get("INPUT_MODE", "working-tree").strip().lower()
+        ref = os.environ.get("INPUT_REF", "HEAD")
+        fail_on_history = os.environ.get("INPUT_FAIL_ON_HISTORY", "false").strip().lower() == "true"
+        min_sev = Severity.parse(os.environ.get("INPUT_MIN_SEVERITY", "low"))
+        fmt = os.environ.get("INPUT_FORMAT", "text").strip().lower()
+        sarif_file = os.environ.get("INPUT_SARIF_FILE", "").strip()
+        iocs_file = os.environ.get("INPUT_IOCS_FILE", "").strip()
+        no_ignore = os.environ.get("INPUT_NO_IGNORE", "false").strip().lower() == "true"
+        write_summary = os.environ.get("INPUT_WRITE_SUMMARY", "true").strip().lower() == "true"
 
-        exit "$rc"
+        if mode not in ("working-tree", "history", "both"):
+            print(f"Invalid mode {mode!r}; expected working-tree, history, or both.", file=sys.stderr)
+            sys.exit(2)
+
+        iocs = IOCBundle.load([iocs_file] if iocs_file else ())
+        wt_rep = None
+        hist_rep = None
+
+        if mode in ("working-tree", "both"):
+            wt_rep = scan_folder(scan_path, iocs, use_project_ignore=not no_ignore).filter_severity(min_sev)
+            if sarif_file:
+                out_p = Path(sarif_file)
+                out_p.parent.mkdir(parents=True, exist_ok=True)
+                out_p.write_text(render_reports_sarif([wt_rep]) + "\n", encoding="utf-8")
+
+        if mode in ("history", "both"):
+            hist_rep = scan_history(scan_path, iocs, ref=ref, use_project_ignore=not no_ignore).filter_severity(min_sev)
+            if sarif_file and wt_rep is None:
+                out_p = Path(sarif_file)
+                out_p.parent.mkdir(parents=True, exist_ok=True)
+                out_p.write_text(render_reports_sarif([hist_rep]) + "\n", encoding="utf-8")
+
+        reports = [r for r in (wt_rep, hist_rep) if r is not None]
+        if fmt == "json":
+            print(render_reports_json(reports))
+        elif fmt == "sarif":
+            print(render_reports_sarif(reports))
+        else:
+            print(render_reports_text(reports, color=False))
+
+        wt_count = len(wt_rep.findings) if wt_rep else 0
+        hist_count = len(hist_rep.findings) if hist_rep else 0
+        failed = (wt_count > 0) or (fail_on_history and hist_count > 0) or any(r.error for r in reports)
+        infected = wt_count > 0 or (fail_on_history and hist_count > 0)
+
+        gh_out = os.environ.get("GITHUB_OUTPUT")
+        if gh_out:
+            with open(gh_out, "a", encoding="utf-8") as fh:
+                fh.write(f"infected={'true' if infected else 'false'}\n")
+                fh.write(f"findings-count={wt_count}\n")
+                fh.write(f"history-findings-count={hist_count}\n")
+                fh.write(f"sarif-file={sarif_file}\n")
+
+        gh_sum = os.environ.get("GITHUB_STEP_SUMMARY")
+        if write_summary and gh_sum:
+            status = "INFECTED" if infected else "Clean"
+            lines = [
+                f"### PolinRider Shield v{__version__} — {status}",
+                "",
+                "| Check | Scanned | Findings | Status |",
+                "|---|---:|---:|---|",
+            ]
+            if wt_rep is not None:
+                lines.append(f"| Working tree (`{scan_path}`) | {wt_rep.files_scanned} files | {wt_count} | {'Blocked' if wt_count else 'Clean'} |")
+            if hist_rep is not None:
+                h_state = "Blocked" if (hist_count and fail_on_history) else ("Historical hits" if hist_count else "Clean")
+                lines.append(f"| Git history (`{ref}`) | {hist_rep.files_scanned} blobs | {hist_count} | {h_state} |")
+            all_findings = (wt_rep.findings if wt_rep else []) + (hist_rep.findings if hist_rep else [])
+            if all_findings:
+                lines += [
+                    "",
+                    "| Severity | Rule | Location | Reason |",
+                    "|---|---|---|---|",
+                ]
+                for f in all_findings[:25]:
+                    loc = f"`{f.path}:{f.line}`" if f.line else f"`{f.path}`"
+                    reason = f.reason.replace("|", "\\|")
+                    lines.append(f"| **{f.severity.value.upper()}** | `{f.rule_id}` | {loc} | {reason} |")
+                if len(all_findings) > 25:
+                    lines.append(f"\n_...and {len(all_findings) - 25} more finding(s)._")
+            lines.append("")
+            with open(gh_sum, "a", encoding="utf-8") as fh:
+                fh.write("\n".join(lines) + "\n")
+
+        sys.exit(1 if failed else 0)
+        PY
